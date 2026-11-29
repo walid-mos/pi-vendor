@@ -1,25 +1,20 @@
-import { realpath } from "node:fs/promises";
+import { homedir } from "node:os";
 import { resolve } from "node:path";
 import {
   createBashToolDefinition,
   createLocalBashOperations,
+  createReadToolDefinition,
   SettingsManager,
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import { protectBashOutput } from "./bash-output.ts";
+import { credentialPath, credentialReadOperations } from "./credential-read.ts";
 import { SECRET_PATTERNS } from "./patterns.ts";
-import { isDangerousBashCommand, isProtectedPath } from "./preflight.ts";
+import { isDangerousBashCommand } from "./preflight.ts";
 import { scrubText, scrubValue, type ScrubResult } from "./scrubber.ts";
 
-async function protectedFile(path: string, cwd: string): Promise<boolean> {
-  const absolutePath = resolve(cwd, path);
-  if (isProtectedPath(absolutePath)) return true;
-  try {
-    return isProtectedPath(await realpath(absolutePath));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw error;
-  }
+function toolPath(path: string, cwd: string): string {
+  return resolve(cwd, path.replace(/^@/, "").replace(/^~(?=\/|$)/, homedir()));
 }
 
 export default function piSecretShield(pi: ExtensionAPI) {
@@ -30,6 +25,21 @@ export default function piSecretShield(pi: ExtensionAPI) {
     redactedCount += result.redactedCount;
     for (const type of result.matchedTypes) matchedTypes.set(type, (matchedTypes.get(type) ?? 0) + 1);
   }
+
+  const read = createReadToolDefinition(process.cwd());
+  pi.registerTool({
+    ...read,
+    defaultActive: false,
+    description: `${read.description} Known credential JSON and dotenv files show only field names and types.`,
+    async execute(id, params, signal, onUpdate, ctx) {
+      const settings = SettingsManager.create(ctx.cwd, undefined, { projectTrusted: ctx.isProjectTrusted() });
+      const guardedRead = createReadToolDefinition(ctx.cwd, {
+        autoResizeImages: settings.getImageAutoResize(),
+        operations: credentialReadOperations,
+      });
+      return guardedRead.execute(id, params, signal, onUpdate, ctx);
+    },
+  });
 
   // Keep Pi's normal rendering, timeout, truncation and structured output. Replace the byte source before any of them see it.
   const bash = createBashToolDefinition(process.cwd());
@@ -51,15 +61,15 @@ export default function piSecretShield(pi: ExtensionAPI) {
 
   pi.on("tool_call", async (event, ctx) => {
     let reason: string | undefined;
-    if (event.toolName === "read" || event.toolName === "edit" || event.toolName === "write") {
+    if (event.toolName === "edit" || event.toolName === "write" || event.toolName === "grep") {
       const path = event.input.path;
-      if (typeof path === "string" && await protectedFile(path, ctx.cwd)) {
-        reason = "Direct access to a credential file is blocked. Use an application command that returns only safe metadata.";
+      if (typeof path === "string" && await credentialPath(toolPath(path, ctx.cwd))) {
+        reason = "Raw access to a credential file is blocked. Use read for the metadata view or use the application's status command.";
       }
     } else if (event.toolName === "bash") {
       const command = event.input.command;
       if (typeof command === "string" && isDangerousBashCommand(command)) {
-        reason = "Command blocked because it accesses a credential file or can print raw secrets. Use a command or trusted helper that emits only allowed metadata.";
+        reason = "Command blocked because it accesses a credential file or can print raw secrets. Use read for local credential metadata, pi auth check for provider status, or the Infisical skill for vault inventory and runtime injection.";
       }
     }
     if (!reason) return;
