@@ -87,13 +87,15 @@ test("allows provider status while blocking the flag that emits the credential",
 });
 
 test("filters failed tool results, including the diagnostics and structured output", async () => {
-  const output = await hooks.get("tool_result")({
+  const event = {
     content: [{ type: "text", text: diagnostic }],
     details: { stderr: diagnostic },
     structuredContent: { output: diagnostic },
     isError: true,
-  }, ctx);
-  checkNoSecrets(output);
+  };
+  const output = await hooks.get("tool_result")(event, ctx);
+  // Pi keeps every field the hook leaves out of its patch, so check what Pi will store.
+  checkNoSecrets({ ...event, ...output });
   assert.match(output.content[0].text, /REDACTED/);
 });
 

@@ -18,6 +18,10 @@
         {
           "file": "0002-preserve-credential-metadata.patch",
           "reason": "Expose field names and types for protected JSON and dotenv through the read tool, mask known environment values, and preserve provider readiness checks while blocking credential output."
+        },
+        {
+          "file": "0003-check-the-stored-tool-result.patch",
+          "reason": "The tool_result test checked only the hook's patch, so it passed when details were left unfiltered. Check the result Pi stores after merging the patch."
         }
       ],
       "review": "No runtime dependencies or lifecycle install scripts. The extension uses Pi's shell, read and settings APIs. It resolves protected file paths, reduces supported credential files to metadata in memory, and filters tool results locally. It makes no network calls and does not resolve vault values. Existing Pi shell operations handle subprocesses and write any truncated output only after the filter."
