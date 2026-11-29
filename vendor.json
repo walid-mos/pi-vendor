@@ -1,6 +1,23 @@
 {
   "$comment": "One entry per Pi package. source=npm: packages/<dir> holds the exact published tarball contents. source=git: packages/<dir> holds the repository contents at the pinned commit. An entry with paths holds only those paths. Local changes to upstream packages live in patches/<dir>/*.patch. source=own: our own package, its code edited in packages/<dir> directly. Its entry records its direct dependency pins and either each vendored dependency (direct and transitive) with its version and lockfile integrity, when node_modules is committed (web), or the lockfile as the integrity record, when node_modules is installed by the dotfiles (web-tools).",
   "packages": {
+    "pi-secret-shield": {
+      "source": "npm",
+      "name": "pi-secret-shield",
+      "version": "1.0.1",
+      "repository": "https://github.com/marceloid/pi-secret-shield",
+      "integrity": "sha512-5OQSAis4rYRyOoeFIhavQSmi7P5ib8aMn9OPFWQasmPlIjuVXkuHNTvSzFJPytjpxVaFsqgZ5phJtZ5NBi846Q==",
+      "license": "MIT",
+      "vendoredAt": "2026-11-29",
+      "testedWithPi": "1.6.0",
+      "patches": [
+        {
+          "file": "0001-protect-secret-reads-and-tool-output.patch",
+          "reason": "Block known credential-file access and secret-printing commands before execution, redact Bash output before Pi displays or saves it, and cover Claude setup tokens and Codex refresh tokens. Exercise the failure path with synthetic credentials."
+        }
+      ],
+      "review": "No runtime dependencies or lifecycle install scripts. The extension uses Pi's shell and settings APIs, resolves file paths for the preflight, and filters tool results locally. It makes no network calls and does not resolve vault values. Existing Pi shell operations handle subprocesses and write any truncated output only after the filter."
+    },
     "infisical-ai-skills": {
       "source": "git",
       "repository": "https://github.com/Infisical/ai-skills",

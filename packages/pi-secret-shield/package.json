@@ -1,0 +1,46 @@
+{
+  "name": "pi-secret-shield",
+  "version": "1.0.1",
+  "description": "Privacy & secret redaction shield for Pi coding agent. Prevents leaking tokens, API keys, credentials, and environment dumps to LLMs.",
+  "type": "module",
+  "main": "index.ts",
+  "files": [
+    "src",
+    "index.ts",
+    "README.md",
+    "LICENSE",
+    "assets"
+  ],
+  "scripts": {
+    "test": "node --test tests/scrubber.test.ts"
+  },
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ],
+    "image": "https://raw.githubusercontent.com/marceloid/pi-secret-shield/main/assets/banner.png"
+  },
+  "keywords": [
+    "pi-package",
+    "pi",
+    "pi-extension",
+    "security",
+    "privacy",
+    "secret-redaction",
+    "llm-shield",
+    "credentials"
+  ],
+  "author": "marceloid",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/marceloid/pi-secret-shield.git"
+  },
+  "homepage": "https://github.com/marceloid/pi-secret-shield#readme",
+  "bugs": {
+    "url": "https://github.com/marceloid/pi-secret-shield/issues"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.0.0"
+  }
+}

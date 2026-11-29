@@ -18,6 +18,7 @@ packages/web-tools/  # our own tooling, not loaded by Pi (e2e, MCP servers): pnp
 
 | Dir | Upstream | Version |
 |---|---|---|
+| `pi-secret-shield` | [`pi-secret-shield`](https://www.npmjs.com/package/pi-secret-shield) (npm, MIT). Patched to block known credential reads and filter Bash before Pi handles its output. `/shield` reports protection activity. | `vendor.json` |
 | `web` | ours (`source: own`): the tools `web_search` and `fetch_content`, with `@mozilla/readability`, `linkedom`, `turndown` and `unpdf` vendored | `package.json` and `pnpm-lock.yaml` |
 | `web-tools` | ours (`source: own`), not loaded by Pi: e2e, `@e2e-dev/web` and chrome-devtools-mcp, pinned; `node_modules` installed by the dotfiles | `package.json` and `pnpm-lock.yaml` |
 | `e2e` | [`e2e`](https://www.npmjs.com/package/e2e) (npm, Apache-2.0): only the skill `e2e` | the `e2e` version of `packages/web-tools` |
@@ -45,6 +46,7 @@ No script: upstream changes are followed through GitHub's per-path commit feeds,
 
 - `https://github.com/emilkowalski/skills/commits/main/skills.atom` (`emilkowalski-skills`: one feed for the whole `skills` directory, since new skills appear there)
 
+- `https://github.com/marceloid/pi-secret-shield/commits/main.atom`
 - `https://github.com/unjs/unpdf/releases.atom` (`web`: its bundled pdf.js parses untrusted files)
 - `https://github.com/FxEmbed/FxEmbed/commits/main/src/realms/api.atom` (`web`: FxTwitter's API, an external service `fetch_content` depends on)
 - `https://github.com/e2e-inc/e2e/releases.atom` (`web-tools`: e2e and its web engine, and the vendored skill `e2e`)
