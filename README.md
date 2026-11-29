@@ -18,7 +18,7 @@ packages/web-tools/  # our own tooling, not loaded by Pi (e2e, MCP servers): pnp
 
 | Dir | Upstream | Version |
 |---|---|---|
-| `pi-secret-shield` | [`pi-secret-shield`](https://www.npmjs.com/package/pi-secret-shield) (npm, MIT). Patched to expose credential metadata through `read`, block known raw secret commands, and filter Bash before Pi handles its output. `/shield` reports protection activity. | `vendor.json` |
+| `pi-secret-shield` | [`pi-secret-shield`](https://www.npmjs.com/package/pi-secret-shield) (npm, MIT). Patched to expose credential metadata through `read`, mask known local credential values in every output, block secrets it cannot know locally, and filter Bash before Pi handles its output. `/shield` reports protection activity. | `vendor.json` |
 | `web` | ours (`source: own`): the tools `web_search` and `fetch_content`, with `@mozilla/readability`, `linkedom`, `turndown` and `unpdf` vendored | `package.json` and `pnpm-lock.yaml` |
 | `web-tools` | ours (`source: own`), not loaded by Pi: e2e, `@e2e-dev/web` and chrome-devtools-mcp, pinned; `node_modules` installed by the dotfiles | `package.json` and `pnpm-lock.yaml` |
 | `e2e` | [`e2e`](https://www.npmjs.com/package/e2e) (npm, Apache-2.0): only the skill `e2e` | the `e2e` version of `packages/web-tools` |

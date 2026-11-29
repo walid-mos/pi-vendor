@@ -1,0 +1,541 @@
+diff --git a/src/bash-output.ts b/src/bash-output.ts
+index 14e5503..6b135a8 100644
+--- a/src/bash-output.ts
++++ b/src/bash-output.ts
+@@ -1,4 +1,6 @@
+ import type { BashOperations } from "@earendil-works/pi-coding-agent";
++import { commandEnvFiles, knownValues } from "./known-values.ts";
++import { SECRET_PATTERNS } from "./patterns.ts";
+ import { scrubText, type ScrubResult } from "./scrubber.ts";
+ 
+ // Buffer in memory so tokens and multiline keys spanning chunks are scanned before Pi renders or spools the output.
+@@ -25,7 +27,8 @@ export function protectBashOutput(operations: BashOperations, report: (result: S
+         if (bytes > MAX_CAPTURE_BYTES) {
+           options.onData(Buffer.from("[pi-secret-shield] Output withheld because it exceeded the 16 MiB scan limit. Request a narrower result.\n"));
+         } else if (bytes > 0) {
+-          const result = scrubText(Buffer.concat(chunks, bytes).toString("utf8"));
++          const known = knownValues(cwd, commandEnvFiles(command, cwd));
++          const result = scrubText(Buffer.concat(chunks, bytes).toString("utf8"), SECRET_PATTERNS, known);
+           report(result);
+           options.onData(Buffer.from(result.value));
+         }
+diff --git a/src/credential-read.ts b/src/credential-read.ts
+index 8b7499e..c8fdb3d 100644
+--- a/src/credential-read.ts
++++ b/src/credential-read.ts
+@@ -3,6 +3,7 @@ import { access, open, readFile, realpath } from "node:fs/promises";
+ import { basename, join } from "node:path";
+ import { parseEnv } from "node:util";
+ import { detectSupportedImageMimeTypeFromFile, getAgentDir, type ReadOperations } from "@earendil-works/pi-coding-agent";
++import { nameLike } from "./known-values.ts";
+ import { isProtectedPath } from "./preflight.ts";
+ 
+ const MAX_METADATA_SOURCE_BYTES = 1024 * 1024;
+@@ -28,7 +29,10 @@ function describeShape(value: unknown): unknown {
+   if (Array.isArray(value)) return value.map(describeShape);
+   if (value === null) return "[null]";
+   if (typeof value !== "object") return `[${typeof value}]`;
+-  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, describeShape(entry)]));
++  // A key is an attribute when it reads as a name. An opaque key (an account token used as an index) is a value.
++  let opaque = 0;
++  return Object.fromEntries(Object.entries(value).map(([key, entry]) =>
++    [key.length < 16 || nameLike(key) ? key : `[opaque key ${++opaque}]`, describeShape(entry)]));
+ }
+ 
+ async function credentialMetadata(path: string): Promise<Buffer> {
+diff --git a/src/index.ts b/src/index.ts
+index d920c5f..a186fc5 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -10,6 +10,7 @@ import {
+ import { protectBashOutput } from "./bash-output.ts";
+ import { credentialPath, credentialReadOperations } from "./credential-read.ts";
+ import { SECRET_PATTERNS } from "./patterns.ts";
++import { knownValues } from "./known-values.ts";
+ import { isDangerousBashCommand } from "./preflight.ts";
+ import { scrubText, scrubValue, type ScrubResult } from "./scrubber.ts";
+ 
+@@ -68,8 +69,8 @@ export default function piSecretShield(pi: ExtensionAPI) {
+       }
+     } else if (event.toolName === "bash") {
+       const command = event.input.command;
+-      if (typeof command === "string" && isDangerousBashCommand(command)) {
+-        reason = "Command blocked because it accesses a credential file or can print raw secrets. Use read for local credential metadata, pi auth check for provider status, or the Infisical skill for vault inventory and runtime injection.";
++      if (typeof command === "string" && isDangerousBashCommand(command, ctx.cwd)) {
++        reason = "Command blocked because it can print secrets the shield cannot mask: a credential on another machine or outside its standard location, or a command that prints a secret. Local credential files at their standard locations stay readable with their values masked. Use pi auth check for provider status, or the Infisical skill for vault inventory and runtime injection.";
+       }
+     }
+     if (!reason) return;
+@@ -80,14 +81,15 @@ export default function piSecretShield(pi: ExtensionAPI) {
+ 
+   pi.on("tool_result", (event, ctx) => {
+     const reports: ScrubResult<unknown>[] = [];
++    const known = knownValues(ctx.cwd);
+     const content = event.content.map((block) => {
+       if (block.type !== "text") return block;
+-      const result = scrubText(block.text);
++      const result = scrubText(block.text, SECRET_PATTERNS, known);
+       reports.push(result);
+       return { ...block, text: result.value };
+     });
+-    const details = scrubValue(event.details);
+-    const structured = scrubValue(event.structuredContent);
++    const details = scrubValue(event.details, SECRET_PATTERNS, undefined, known);
++    const structured = scrubValue(event.structuredContent, SECRET_PATTERNS, undefined, known);
+     reports.push(details, structured);
+ 
+     const count = reports.reduce((total, report) => total + report.redactedCount, 0);
+diff --git a/src/known-values.ts b/src/known-values.ts
+new file mode 100644
+index 0000000..263207f
+--- /dev/null
++++ b/src/known-values.ts
+@@ -0,0 +1,169 @@
++import { readdirSync, readFileSync, statSync } from "node:fs";
++import { homedir } from "node:os";
++import { basename, join, resolve } from "node:path";
++import { parseEnv } from "node:util";
++import { getAgentDir } from "@earendil-works/pi-coding-agent";
++
++// The values the shield knows locally: it masks them in every output, whatever command printed them.
++// Commands that only read attributes (names, presence, size) therefore run unchanged.
++
++export interface KnownValue {
++  value: string;
++  replacement: string;
++}
++
++const MAX_SOURCE_BYTES = 1024 * 1024;
++const SECRET_FIELD = /key|token|secret|pass|refresh|access|auth|cred|session|cookie|private|signature|bearer|otp/i;
++const SECRET_VARIABLE = /TOKEN|SECRET|PASSW|PRIVATE_KEY|API_?KEY|CREDENTIAL|ACCESS_KEY|SESSION_KEY/i;
++const METADATA_SUFFIX = /_(?:FILE|PATH|DIR|URL|NAME|ID|TTL|SECONDS|VALUES|MODE|ENABLED|TYPE)$/i;
++const ENV_FILE = /^\.env(?:\..+)?$/i;
++const ENV_TEMPLATE = /^\.env\.(?:example|sample|template|dist|defaults)$/i;
++
++export function isEnvFile(path: string): boolean {
++  return ENV_FILE.test(basename(path)) && !ENV_TEMPLATE.test(basename(path));
++}
++
++/**
++ * True for text that reads as a name (a provider, a field, an email, a path) rather than an opaque value:
++ * its words, split at separators, case changes and digits, are short and not fragmented like random data.
++ */
++export function nameLike(text: string): boolean {
++  if (text.length > 64 || !/^[A-Za-z0-9][A-Za-z0-9 ._@:/+-]*$/.test(text)) return false;
++  const words = text.split(/[^A-Za-z0-9]+|(?<=[a-z])(?=[A-Z])|(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])/).filter(Boolean);
++  if (!words.length) return false;
++  const shortWords = words.every((word) => word.length <= (/^\d+$/.test(word) ? 8 : 16));
++  return shortWords && words.join("").length / words.length >= 3;
++}
++
++/** The credential files at their standard locations, whose values are loaded and masked. */
++export function credentialFiles(): string[] {
++  const home = homedir();
++  const config = join(home, ".config");
++  const magpie = ["logins.json", "caller-keys.json", "mcp-signins.json"].flatMap((name) =>
++    [join(config, "magpie", name), join(config, "magpie", `${name}.bak`)]);
++  return [...new Set([
++    join(getAgentDir(), "auth.json"),
++    join(home, ".pi", "agent", "auth.json"),
++    join(home, ".codex", "auth.json"),
++    join(home, ".claude", ".credentials.json"),
++    join(home, ".aws", "credentials"),
++    join(home, ".netrc"),
++    join(home, ".git-credentials"),
++    join(config, "gh", "hosts.yml"),
++    join(config, "gh", "hosts.yaml"),
++    ...magpie,
++  ])];
++}
++
++function readSource(path: string): string | undefined {
++  try {
++    const stat = statSync(path);
++    if (!stat.isFile()) return undefined;
++    if (stat.size > MAX_SOURCE_BYTES) throw new Error(`Credential file ${path} exceeds the 1 MiB scan limit.`);
++    return readFileSync(path, "utf8");
++  } catch (error) {
++    // An absent file holds nothing to mask. Any other failure stops the output from being released.
++    if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error as NodeJS.ErrnoException).code === "ENOTDIR") return undefined;
++    throw error;
++  }
++}
++
++function opaqueToken(value: string): boolean {
++  return value.length >= 16 && !/\s/.test(value) && !nameLike(value);
++}
++
++function secretValue(field: string, value: string): boolean {
++  if (/^(?:true|false|null|\d+)$/i.test(value)) return false;
++  // Under a neutral name, only a token counts: long, without spaces, and not readable as a name.
++  return (value.length >= 8 && SECRET_FIELD.test(field)) || opaqueToken(value);
++}
++
++// Scan JSON string literals directly, so a file that is not valid JSON is still covered.
++// A literal followed by a colon is a key; the other literals are values of the last key.
++function collectJson(text: string, out: string[]) {
++  let field = "";
++  for (const [, literal, colon] of text.matchAll(/"((?:[^"\\]|\\.)*)"\s*(:)?/g)) {
++    if (colon) {
++      field = literal;
++      if (opaqueToken(literal)) out.push(literal);
++    } else if (secretValue(field, literal)) {
++      out.push(literal);
++    }
++  }
++}
++
++function collectPrivateKey(text: string, out: string[]) {
++  if (!/-----BEGIN [A-Z0-9 _-]*PRIVATE KEY-----/.test(text)) return;
++  for (const line of text.split(/\r?\n/)) if (line.trim().length >= 16 && !line.startsWith("-----")) out.push(line.trim());
++}
++
++function collectText(text: string, out: string[]) {
++  if (/-----BEGIN [A-Z0-9 _-]*PRIVATE KEY-----/.test(text)) return collectPrivateKey(text, out);
++  for (const line of text.split(/\r?\n/)) {
++    for (const url of line.matchAll(/[a-z][a-z0-9+.-]*:\/\/[^:\s/@]+:([^@\s/]+)@/gi)) if (url[1].length >= 4) out.push(url[1]);
++    const netrc = line.match(/\bpassword\s+(\S+)/);
++    if (netrc) out.push(netrc[1]);
++    const assignment = line.match(/^\s*(?:export\s+)?([A-Za-z0-9_.-]+)\s*[:=]\s*["']?(.*?)["']?\s*$/);
++    if (assignment && secretValue(assignment[1], assignment[2])) out.push(assignment[2]);
++  }
++}
++
++function fileValues(path: string, out: string[]) {
++  const text = readSource(path);
++  if (text === undefined) return;
++  if (/\.json(?:\.bak)?$/i.test(path)) return collectJson(text, out);
++  if (isEnvFile(path)) {
++    for (const [name, value] of Object.entries(parseEnv(text))) if (value && secretValue(name, value)) out.push(value);
++  }
++  collectText(text, out);
++}
++
++export function sshKeyFiles(): string[] {
++  const directory = join(homedir(), ".ssh");
++  try {
++    return readdirSync(directory)
++      .filter((name) => !/\.pub$|^(?:known_hosts|authorized_keys|config)/.test(name))
++      .map((name) => join(directory, name));
++  } catch (error) {
++    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
++    throw error;
++  }
++}
++
++function envFiles(directory: string): string[] {
++  try {
++    return readdirSync(directory).filter(isEnvFile).map((name) => join(directory, name));
++  } catch (error) {
++    if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error as NodeJS.ErrnoException).code === "ENOTDIR") return [];
++    throw error;
++  }
++}
++
++/** Dotenv files a shell command names, resolved against its working directory. */
++export function commandEnvFiles(command: string, cwd: string): string[] {
++  const paths = [...command.matchAll(/(?:^|[\s"'`=(<])([^\s"'`;|&()<>]*\.env(?:\.[\w.-]+)?)(?=$|[\s"'`;|&)>])/g)].map((match) => match[1]);
++  return paths.filter(isEnvFile).map((path) => resolve(cwd, path.replace(/^~(?=\/)/, homedir())));
++}
++
++function environmentValues(): string[] {
++  return Object.entries(process.env).flatMap(([name, value]) => {
++    if (!value || value.length < 8 || /^(?:[/~]|true$|false$|\d+$)/i.test(value)) return [];
++    const secretName = SECRET_VARIABLE.test(name) && !METADATA_SUFFIX.test(name);
++    return secretName || opaqueToken(value) ? [value] : [];
++  });
++}
++
++/** Every value to mask for an output produced in `cwd`, longest first so a value never hides inside a shorter one. */
++export function knownValues(cwd = process.cwd(), extraFiles: string[] = []): KnownValue[] {
++  const files: string[] = [];
++  for (const path of [...credentialFiles(), ...envFiles(cwd), ...extraFiles]) fileValues(path, files);
++  // Other files of ~/.ssh (notes, backups of its config) are not credentials: only private keys are read there.
++  for (const path of sshKeyFiles()) {
++    const text = readSource(path);
++    if (text !== undefined) collectPrivateKey(text, files);
++  }
++  const known = new Map<string, string>();
++  for (const value of files) known.set(value, "[REDACTED_CREDENTIAL_VALUE]");
++  for (const value of environmentValues()) if (!known.has(value)) known.set(value, "[REDACTED_ENVIRONMENT_VALUE]");
++  return [...known].map(([value, replacement]) => ({ value, replacement })).sort((left, right) => right.value.length - left.value.length);
++}
+diff --git a/src/patterns.ts b/src/patterns.ts
+index 6b5bdb3..e29a729 100644
+--- a/src/patterns.ts
++++ b/src/patterns.ts
+@@ -115,6 +115,12 @@ export const SECRET_PATTERNS: SecretPattern[] = [
+       if (/^(?:\[REDACTED_\w+\]|your[_-]|xxx|placeholder|<.*>|todo|dummy)/i.test(secret)) {
+         return match;
+       }
++      // Source code that names where a secret comes from (an interpolation, an environment lookup,
++      // a member expression) holds no value. Masking it would corrupt the file the agent reads and edits.
++      if (/^(?:\$\{?[A-Za-z_]|\{\{|(?:process|import\.meta|Deno)\.env\b|os\.(?:environ|getenv)\b|getenv\(|env\(|ENV\[)/.test(secret) ||
++        /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+[,;)}\]]*$/.test(secret)) {
++        return match;
++      }
+       return `${prefix}[REDACTED_SECRET]${suffix}`;
+     },
+   },
+diff --git a/src/preflight.ts b/src/preflight.ts
+index ea51789..d293ddd 100644
+--- a/src/preflight.ts
++++ b/src/preflight.ts
+@@ -1,21 +1,46 @@
+-// Match known credential paths and explicit access in shell text, including quoted SSH arguments and heredocs.
++import { homedir } from "node:os";
++import { dirname, join, resolve } from "node:path";
++import { credentialFiles } from "./known-values.ts";
++
++// Local credential files at their standard locations need no block: their values are masked in every output,
++// so commands that read their attributes (names, presence, size) run. Blocked instead: commands whose values
++// the shield cannot know locally, which are another machine's files and environment, credential files elsewhere,
++// and the commands that exist to print a secret.
+ const CREDENTIAL_FILE = String.raw`(?:logins\.json(?:\.bak)?|caller-keys\.json(?:\.bak)?|mcp-signins\.json(?:\.bak)?|(?:\.codex|\.pi/agent)/auth\.json|\.claude/\.credentials\.json|\.aws/credentials|\.ssh/id_[\w-]+|\.netrc|\.git-credentials|\.config/gh/hosts\.ya?ml)`;
+ const CREDENTIAL_PATH = new RegExp(`(?:^|/)${CREDENTIAL_FILE}$`, "i");
+ const CREDENTIAL_OPERAND = new RegExp(`(?:^|[\\s/"'\\x60:=(])${CREDENTIAL_FILE}(?=$|[\\s"'\\x60:;,|&)>\\]])`, "i");
++const CREDENTIAL_TOKEN = new RegExp(`(?:^|[\\s"'\\x60:=(<])([^\\s"'\\x60:=;|&()<>]*?${CREDENTIAL_FILE})(?=$|[\\s"'\\x60:;,|&)>\\]])`, "gi");
++const REMOTE = /(?:^|[\s;|&(`'"])(?:ssh|scp|sftp|rsync|mosh|hc|docker|podman|kubectl|lxc|incus|pct)(?=\s)/;
++const ENV_MENTION = /(?:^|[\s/"'`=(<])\.env(?:\.(?!example\b|sample\b|template\b|dist\b|defaults\b)[\w.-]+)?(?=$|[\s;|&'"`)>])/m;
+ const ENV_FILE = /(?:^|\/)\.env(?:\..+)?$/i;
+ const ENV_TEMPLATE = /(?:^|\/)\.env\.(?:example|sample|template|dist|defaults)$/i;
+ 
+ const VALUE_COMMAND = /(?:^|[\s/"'`;&|(])(?:infisical\s+(?:(?:sm|secrets-manager)\s+)?secrets(?:\s+(?:get|export)\b|(?=\s*(?:$|[;|&'"`)])))|doppler\s+secrets\b|pi\s+auth\s+print-(?:api-key|bearer-token)\b|claude\s+setup-token\b|magpie\s+(?:daemon\s+web\b|accounts\s+export\b|gateway-key\s+(?:list|add|rotate|issue)\b))/i;
+ const HELP_COMMAND = /^\s*(?:infisical(?:\s+(?:sm|secrets-manager))?\s+secrets(?:\s+(?:get|export))?|doppler\s+secrets|pi\s+auth\s+print-(?:api-key|bearer-token)|claude\s+setup-token|magpie\s+(?:daemon\s+web|accounts\s+export|gateway-key\s+(?:list|add|rotate|issue)))\s+(?:-h|--help)\s*$/i;
+ const PI_AUTH_CREDENTIALS = /(?:^|[\s/"'`;&|(])pi\s+auth\s+check\b[^\n;|&]*[\s"']--credentials(?=$|[\s="'`;&|)])/i;
+-const ENV_DUMP = /(?:^|[;|&\n'"`(])\s*(?:(?:[^\s;|&'"`]*\/)?printenv\b(?!\s+--help\b)|(?:env|export|set)\s*(?=$|[;|&\n'"`)]))/m;
+-const ENV_READ = /(?:^|[\s/;|&'"`(])(?:cat|head|tail|less|more|grep|rg)\b[^\n;|&]*[\s/"']\.env(?:\.(?!example\b|sample\b|template\b|dist\b|defaults\b)[\w.-]+)?(?=$|[\s;|&'"`])/m;
++// On another machine, an environment dump is an argument of ssh (or hc, docker...), not the start of a command.
++const REMOTE_ENV_DUMP = /(?<![\w./-])(?:printenv|env|set|export\s+-p|declare\s+-[a-z]*x[a-z]*)(?![\w.-])|\bos\.environ\b|\bprocess\.env\b/;
+ 
+ export function isProtectedPath(path: string): boolean {
+   return CREDENTIAL_PATH.test(path) || /(?:^|\/)\.gnupg\//i.test(path) || (ENV_FILE.test(path) && !ENV_TEMPLATE.test(path));
+ }
+ 
+-export function isDangerousBashCommand(command: string): boolean {
+-  return CREDENTIAL_OPERAND.test(command) || PI_AUTH_CREDENTIALS.test(command) || ENV_DUMP.test(command) || ENV_READ.test(command) ||
+-    (VALUE_COMMAND.test(command) && !HELP_COMMAND.test(command));
++// A credential path counts as local and standard only when it resolves to one of the files whose values are masked.
++function unknownCredentialPath(command: string, cwd: string): boolean {
++  const standard = new Set(credentialFiles());
++  // Every private key in ~/.ssh is loaded, so any path there is standard, including a key that does not exist.
++  const ssh = join(homedir(), ".ssh");
++  return [...command.matchAll(CREDENTIAL_TOKEN)].some(([, token]) => {
++    const path = token.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/)/, homedir());
++    if (path.includes("$")) return true;
++    const absolute = resolve(cwd, path);
++    return !standard.has(absolute) && dirname(absolute) !== ssh;
++  });
++}
++
++export function isDangerousBashCommand(command: string, cwd = process.cwd()): boolean {
++  if (VALUE_COMMAND.test(command) && !HELP_COMMAND.test(command)) return true;
++  if (PI_AUTH_CREDENTIALS.test(command)) return true;
++  if (REMOTE.test(command)) return CREDENTIAL_OPERAND.test(command) || REMOTE_ENV_DUMP.test(command) || ENV_MENTION.test(command);
++  return CREDENTIAL_OPERAND.test(command) && unknownCredentialPath(command, cwd);
+ }
+diff --git a/src/scrubber.ts b/src/scrubber.ts
+index 64f44f6..6613239 100644
+--- a/src/scrubber.ts
++++ b/src/scrubber.ts
+@@ -1,16 +1,10 @@
++import { knownValues as loadKnownValues, type KnownValue } from "./known-values.ts";
+ import { SECRET_PATTERNS, type SecretPattern } from "./patterns.ts";
+ 
+ const SECRET_FIELD = /^(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|setup[_-]?token|secret[_-]?value|secret[_-]?key|auth[_-]?token|private[_-]?key|client[_-]?secret|password|passwd)$/i;
+ 
+-const SECRET_VARIABLE = /TOKEN|SECRET|PASSW|PRIVATE_KEY|API_?KEY|CREDENTIAL|ACCESS_KEY|SESSION_KEY/i;
+-const METADATA_SUFFIX = /_(?:FILE|PATH|DIR|URL|NAME|ID|TTL|SECONDS|VALUES|MODE|ENABLED|TYPE)$/i;
+-
+-function knownEnvironmentValues(): string[] {
+-  const values = Object.entries(process.env).flatMap(([name, value]) =>
+-    value && value.length >= 8 && SECRET_VARIABLE.test(name) && !METADATA_SUFFIX.test(name) &&
+-      !/^(?:[/~]|true$|false$|\d+$)/i.test(value) ? [value] : []);
+-  return [...new Set(values)].sort((left, right) => right.length - left.length);
+-}
++// Terminal escape codes (CSI and OSC) that could split a secret so the scan misses it.
++const ANSI = /\x1b\][\s\S]*?(?:\x07|\x1b\\|\x9c)|[\x1b\x9b][[\]()#;?]*(?:[<=>])?(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]/g;
+ 
+ export interface ScrubResult<T = string> {
+   value: T;
+@@ -24,22 +18,23 @@ export interface ScrubResult<T = string> {
+ export function scrubText(
+   text: string,
+   patterns: SecretPattern[] = SECRET_PATTERNS,
+-  knownValues = knownEnvironmentValues(),
++  knownValues: KnownValue[] = loadKnownValues(),
+ ): ScrubResult<string> {
+   if (!text || typeof text !== "string") {
+     return { value: text, redactedCount: 0, matchedTypes: [] };
+   }
+ 
+-  let result = text;
++  // Scan the text as a terminal shows it. When nothing matches, keep the original with its colours.
++  let result = text.includes("\x1b") || text.includes("\x9b") ? text.replace(ANSI, "") : text;
+   let count = 0;
+   const matched = new Set<string>();
+ 
+-  for (const value of knownValues) {
++  for (const { value, replacement } of knownValues) {
+     const parts = result.split(value);
+     if (parts.length === 1) continue;
+-    result = parts.join("[REDACTED_ENVIRONMENT_VALUE]");
++    result = parts.join(replacement);
+     count += parts.length - 1;
+-    matched.add("Known Environment Value");
++    matched.add("Known Local Value");
+   }
+ 
+   for (const pattern of patterns) {
+@@ -61,6 +56,7 @@ export function scrubText(
+     }
+   }
+ 
++  if (count === 0) return { value: text, redactedCount: 0, matchedTypes: [] };
+   return {
+     value: result,
+     redactedCount: count,
+@@ -75,7 +71,7 @@ export function scrubValue<T = unknown>(
+   input: T,
+   patterns: SecretPattern[] = SECRET_PATTERNS,
+   seen = new WeakSet<object>(),
+-  knownValues = knownEnvironmentValues(),
++  knownValues: KnownValue[] = loadKnownValues(),
+ ): ScrubResult<T> {
+   if (input === null || input === undefined) {
+     return { value: input, redactedCount: 0, matchedTypes: [] };
+diff --git a/tests/scrubber.test.ts b/tests/scrubber.test.ts
+index d98c6bb..534792d 100644
+--- a/tests/scrubber.test.ts
++++ b/tests/scrubber.test.ts
+@@ -40,7 +40,6 @@ test("blocks the credential-file diagnostic before SSH or Python runs", async ()
+   assert.equal((await preflight("bash", { command: `ssh example 'python3 - ${file}' <<'PY'\nprint('diagnostic')\nPY` })).block, true);
+   assert.equal((await preflight("bash", { command: "ssh example python3 - <<'PY'\npath = '/example/.config/magpie/logins.json'\nPY" })).block, true);
+   assert.equal((await preflight("bash", { command: "infisical sm secrets get -o json | jq 'keys'" })).block, true);
+-  assert.equal((await preflight("bash", { command: "printenv CLAUDE_CODE_OAUTH_TOKEN" }))?.block, true);
+   assert.equal((await preflight("bash", { command: "infisical sm secrets get --help" }))?.block, undefined);
+   assert.equal((await preflight("bash", { command: "ssh example magpie accounts claude" }))?.block, undefined);
+ });
+@@ -137,6 +136,122 @@ test("masks an opaque environment credential printed without its name", async (t
+   assert.doesNotMatch(JSON.stringify(result), /opaque credential value/);
+ });
+ 
++// A fake home whose credential files hold opaque values that no token pattern recognizes.
++async function fakeHome(t) {
++  const home = await mkdtemp(join(tmpdir(), "shield-home-"));
++  const saved = { HOME: process.env.HOME, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR, NEUTRAL: process.env.SHIELD_FIXTURE_CONN };
++  t.after(async () => {
++    for (const [name, value] of [["HOME", saved.HOME], ["PI_CODING_AGENT_DIR", saved.PI_CODING_AGENT_DIR], ["SHIELD_FIXTURE_CONN", saved.NEUTRAL]]) {
++      if (value === undefined) delete process.env[name];
++      else process.env[name] = value;
++    }
++    await rm(home, { recursive: true, force: true });
++  });
++  process.env.HOME = home;
++  delete process.env.PI_CODING_AGENT_DIR;
++  const values = {
++    access: "qvzkpwhjxnrtmbfgdslcyouaeiqvzkpw",
++    apiKey: "opaque api key value without prefix",
++    keyName: "hjxnrtmbfgdslcyouaeiqvzkpwqvzkpw",
++    dotenv: "mbfgdslcyouaeiqvzkpwhjxnrt",
++    sshLine: "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW",
++    neutralEnv: "youaeiqvzkpwhjxnrtmbfgdslc",
++  };
++  await mkdir(join(home, ".pi", "agent"), { recursive: true });
++  await writeFile(join(home, ".pi", "agent", "auth.json"), JSON.stringify({
++    "openai-codex": { type: "oauth", access: values.access },
++    anthropic: { type: "api_key", key: values.apiKey },
++    accounts: { [values.keyName]: { plan: "pro" } },
++  }));
++  await mkdir(join(home, ".ssh"));
++  await writeFile(join(home, ".ssh", "deploy-prod"), `-----BEGIN OPENSSH PRIVATE KEY-----\n${values.sshLine}\n-----END OPENSSH PRIVATE KEY-----\n`);
++  const project = join(home, "project");
++  await mkdir(project);
++  await writeFile(join(project, ".env.local"), `SESSION=${values.dotenv}\n`);
++  process.env.SHIELD_FIXTURE_CONN = values.neutralEnv;
++  return { home, project, values };
++}
++
++function checkNoValues(output, values) {
++  const text = JSON.stringify(output);
++  for (const [name, value] of Object.entries(values)) assert.ok(!text.includes(value), `${name} is still visible`);
++}
++
++async function runBash(command, cwd) {
++  const result = await tools.get("bash").execute("bypass", { command }, undefined, undefined, { ...ctx, cwd });
++  return result.content.map((block) => block.text).join("\n");
++}
++
++test("masks local credential values whatever command prints them", async (t) => {
++  const { project, values } = await fakeHome(t);
++  const commands = [
++    "cd ~/.pi/agent && cat auth.json",
++    "cat ~/.pi/agent/'auth'.json",
++    "f=$HOME/.pi/agent/au; cat \"${f}th.json\"",
++    "cp ~/.pi/agent/auth.json copy.json && cat copy.json",
++    "sed -n 2p ~/.ssh/deploy-prod",
++    "sed -n p .env.local",
++    "set -a; . ./.env.local; printf '%s' \"$SESSION\"",
++    "/usr/bin/env",
++  ];
++  for (const command of commands) {
++    assert.equal((await preflight("bash", { command }))?.block, undefined, command);
++    checkNoValues(await runBash(command, project), values);
++  }
++  const event = { toolName: "grep", content: [{ type: "text", text: `auth.json:1:${JSON.stringify(values)}` }], details: undefined, isError: false };
++  checkNoValues({ ...event, ...await hooks.get("tool_result")(event, { ...ctx, cwd: project }) }, values);
++});
++
++test("lets attribute queries on credential files run", async (t) => {
++  const { project, values } = await fakeHome(t);
++  const expectations = [
++    ["stat -f '%z bytes' ~/.pi/agent/auth.json", /bytes/],
++    ["test -f ~/.pi/agent/auth.json && echo present", /present/],
++    ["jq -c 'keys' ~/.pi/agent/auth.json", /"anthropic","openai-codex"/],
++    ["env | cut -d= -f1 | grep SHIELD_FIXTURE", /SHIELD_FIXTURE_CONN/],
++    ["test -f ~/.ssh/id_ed25519 || echo absent", /absent/],
++  ];
++  for (const [command, attribute] of expectations) {
++    assert.equal((await preflight("bash", { command }))?.block, undefined, command);
++    const output = await runBash(command, project);
++    assert.match(output, attribute);
++    checkNoValues(output, values);
++  }
++  assert.equal((await preflight("bash", { command: "ssh example cat ~/.pi/agent/auth.json" }))?.block, true);
++  assert.equal((await preflight("bash", { command: "cat /elsewhere/.codex/auth.json" }))?.block, true);
++  // Another machine's environment holds values the shield cannot know.
++  for (const command of ["ssh example env", "ssh example printenv", "ssh example 'export -p'"]) {
++    assert.equal((await preflight("bash", { command }))?.block, true, command);
++  }
++});
++
++test("hides an opaque credential used as a key in the metadata view", async (t) => {
++  const { home, project, values } = await fakeHome(t);
++  const result = await tools.get("read").execute("metadata", { path: join(home, ".pi", "agent", "auth.json") }, undefined, undefined, { ...ctx, cwd: project });
++  assert.match(result.structuredContent, /"openai-codex"/);
++  assert.match(result.structuredContent, /"accounts"/);
++  checkNoValues(result, values);
++});
++
++test("masks a token that terminal escape codes split", async () => {
++  const ansi = /\x1b\[[0-9;]*m/g;
++  const [head, tail] = [setupToken.slice(0, 24), setupToken.slice(24)];
++  const command = `printf '%s\\033[0m%s' '${head}' '${tail}'`;
++  assert.ok(!(await runBash(command, process.cwd())).replace(ansi, "").includes(setupToken), "model Bash");
++  const { operations } = hooks.get("user_bash")({ command }, ctx);
++  const chunks = [];
++  await operations.exec(command, process.cwd(), { onData: (chunk) => chunks.push(chunk) });
++  assert.ok(!Buffer.concat(chunks).toString("utf8").replace(ansi, "").includes(setupToken), "user ! Bash");
++});
++
++test("keeps code that names a secret without containing one", async () => {
++  const source = 'const config = { setupToken: "${process.env.SETUP}", password: process.env.DB_PASSWORD_VALUE };';
++  const event = { toolName: "read", content: [{ type: "text", text: source }], details: undefined, isError: false };
++  assert.equal((await hooks.get("tool_result")(event, ctx))?.content?.[0]?.text ?? source, source);
++  const literal = { ...event, content: [{ type: "text", text: 'password: "hunter2hunter2hunter2"' }] };
++  assert.doesNotMatch((await hooks.get("tool_result")(literal, ctx)).content[0].text, /hunter2/);
++});
++
+ test("the shield test command only displays the scrubbed sample", async () => {
+   const notifications = [];
+   await commands.get("shield").handler(`test ${refreshToken}`, { ui: { notify: (text) => notifications.push(text) } });

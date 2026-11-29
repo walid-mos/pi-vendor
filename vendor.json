@@ -22,9 +22,13 @@
         {
           "file": "0003-check-the-stored-tool-result.patch",
           "reason": "The tool_result test checked only the hook's patch, so it passed when details were left unfiltered. Check the result Pi stores after merging the patch."
+        },
+        {
+          "file": "0004-mask-known-values-instead-of-blocking.patch",
+          "reason": "Path blocking let obfuscated reads through and blocked attribute queries. Mask the values of local credential files, SSH private keys, dotenv files and secret environment variables in every output, strip terminal escape codes before scanning, hide opaque keys in the metadata view, keep code expressions intact, and block only values the shield cannot know: remote credentials and environments, credential files outside their standard location, and secret-printing commands."
         }
       ],
-      "review": "No runtime dependencies or lifecycle install scripts. The extension uses Pi's shell, read and settings APIs. It resolves protected file paths, reduces supported credential files to metadata in memory, and filters tool results locally. It makes no network calls and does not resolve vault values. Existing Pi shell operations handle subprocesses and write any truncated output only after the filter."
+      "review": "No runtime dependencies or lifecycle install scripts. The extension uses Pi's shell, read and settings APIs. It resolves protected file paths, reduces supported credential files to metadata in memory, reads local credential files, SSH private keys and dotenv files in memory to mask their values, and filters tool results locally. It makes no network calls and does not resolve vault values. Existing Pi shell operations handle subprocesses and write any truncated output only after the filter."
     },
     "infisical-ai-skills": {
       "source": "git",

@@ -10,6 +10,7 @@ import {
 import { protectBashOutput } from "./bash-output.ts";
 import { credentialPath, credentialReadOperations } from "./credential-read.ts";
 import { SECRET_PATTERNS } from "./patterns.ts";
+import { knownValues } from "./known-values.ts";
 import { isDangerousBashCommand } from "./preflight.ts";
 import { scrubText, scrubValue, type ScrubResult } from "./scrubber.ts";
 
@@ -68,8 +69,8 @@ export default function piSecretShield(pi: ExtensionAPI) {
       }
     } else if (event.toolName === "bash") {
       const command = event.input.command;
-      if (typeof command === "string" && isDangerousBashCommand(command)) {
-        reason = "Command blocked because it accesses a credential file or can print raw secrets. Use read for local credential metadata, pi auth check for provider status, or the Infisical skill for vault inventory and runtime injection.";
+      if (typeof command === "string" && isDangerousBashCommand(command, ctx.cwd)) {
+        reason = "Command blocked because it can print secrets the shield cannot mask: a credential on another machine or outside its standard location, or a command that prints a secret. Local credential files at their standard locations stay readable with their values masked. Use pi auth check for provider status, or the Infisical skill for vault inventory and runtime injection.";
       }
     }
     if (!reason) return;
@@ -80,14 +81,15 @@ export default function piSecretShield(pi: ExtensionAPI) {
 
   pi.on("tool_result", (event, ctx) => {
     const reports: ScrubResult<unknown>[] = [];
+    const known = knownValues(ctx.cwd);
     const content = event.content.map((block) => {
       if (block.type !== "text") return block;
-      const result = scrubText(block.text);
+      const result = scrubText(block.text, SECRET_PATTERNS, known);
       reports.push(result);
       return { ...block, text: result.value };
     });
-    const details = scrubValue(event.details);
-    const structured = scrubValue(event.structuredContent);
+    const details = scrubValue(event.details, SECRET_PATTERNS, undefined, known);
+    const structured = scrubValue(event.structuredContent, SECRET_PATTERNS, undefined, known);
     reports.push(details, structured);
 
     const count = reports.reduce((total, report) => total + report.redactedCount, 0);

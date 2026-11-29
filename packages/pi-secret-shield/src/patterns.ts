@@ -115,6 +115,12 @@ export const SECRET_PATTERNS: SecretPattern[] = [
       if (/^(?:\[REDACTED_\w+\]|your[_-]|xxx|placeholder|<.*>|todo|dummy)/i.test(secret)) {
         return match;
       }
+      // Source code that names where a secret comes from (an interpolation, an environment lookup,
+      // a member expression) holds no value. Masking it would corrupt the file the agent reads and edits.
+      if (/^(?:\$\{?[A-Za-z_]|\{\{|(?:process|import\.meta|Deno)\.env\b|os\.(?:environ|getenv)\b|getenv\(|env\(|ENV\[)/.test(secret) ||
+        /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+[,;)}\]]*$/.test(secret)) {
+        return match;
+      }
       return `${prefix}[REDACTED_SECRET]${suffix}`;
     },
   },

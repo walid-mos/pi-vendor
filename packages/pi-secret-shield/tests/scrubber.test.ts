@@ -40,7 +40,6 @@ test("blocks the credential-file diagnostic before SSH or Python runs", async ()
   assert.equal((await preflight("bash", { command: `ssh example 'python3 - ${file}' <<'PY'\nprint('diagnostic')\nPY` })).block, true);
   assert.equal((await preflight("bash", { command: "ssh example python3 - <<'PY'\npath = '/example/.config/magpie/logins.json'\nPY" })).block, true);
   assert.equal((await preflight("bash", { command: "infisical sm secrets get -o json | jq 'keys'" })).block, true);
-  assert.equal((await preflight("bash", { command: "printenv CLAUDE_CODE_OAUTH_TOKEN" }))?.block, true);
   assert.equal((await preflight("bash", { command: "infisical sm secrets get --help" }))?.block, undefined);
   assert.equal((await preflight("bash", { command: "ssh example magpie accounts claude" }))?.block, undefined);
 });
@@ -135,6 +134,122 @@ test("masks an opaque environment credential printed without its name", async (t
   const result = await bash.execute("opaque", { command: "printf '%s' \"${SHIELD_FIXTURE_API_KEY}\"" }, undefined, undefined, ctx);
   assert.equal(result.structuredContent.output, "[REDACTED_ENVIRONMENT_VALUE]");
   assert.doesNotMatch(JSON.stringify(result), /opaque credential value/);
+});
+
+// A fake home whose credential files hold opaque values that no token pattern recognizes.
+async function fakeHome(t) {
+  const home = await mkdtemp(join(tmpdir(), "shield-home-"));
+  const saved = { HOME: process.env.HOME, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR, NEUTRAL: process.env.SHIELD_FIXTURE_CONN };
+  t.after(async () => {
+    for (const [name, value] of [["HOME", saved.HOME], ["PI_CODING_AGENT_DIR", saved.PI_CODING_AGENT_DIR], ["SHIELD_FIXTURE_CONN", saved.NEUTRAL]]) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await rm(home, { recursive: true, force: true });
+  });
+  process.env.HOME = home;
+  delete process.env.PI_CODING_AGENT_DIR;
+  const values = {
+    access: "qvzkpwhjxnrtmbfgdslcyouaeiqvzkpw",
+    apiKey: "opaque api key value without prefix",
+    keyName: "hjxnrtmbfgdslcyouaeiqvzkpwqvzkpw",
+    dotenv: "mbfgdslcyouaeiqvzkpwhjxnrt",
+    sshLine: "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW",
+    neutralEnv: "youaeiqvzkpwhjxnrtmbfgdslc",
+  };
+  await mkdir(join(home, ".pi", "agent"), { recursive: true });
+  await writeFile(join(home, ".pi", "agent", "auth.json"), JSON.stringify({
+    "openai-codex": { type: "oauth", access: values.access },
+    anthropic: { type: "api_key", key: values.apiKey },
+    accounts: { [values.keyName]: { plan: "pro" } },
+  }));
+  await mkdir(join(home, ".ssh"));
+  await writeFile(join(home, ".ssh", "deploy-prod"), `-----BEGIN OPENSSH PRIVATE KEY-----\n${values.sshLine}\n-----END OPENSSH PRIVATE KEY-----\n`);
+  const project = join(home, "project");
+  await mkdir(project);
+  await writeFile(join(project, ".env.local"), `SESSION=${values.dotenv}\n`);
+  process.env.SHIELD_FIXTURE_CONN = values.neutralEnv;
+  return { home, project, values };
+}
+
+function checkNoValues(output, values) {
+  const text = JSON.stringify(output);
+  for (const [name, value] of Object.entries(values)) assert.ok(!text.includes(value), `${name} is still visible`);
+}
+
+async function runBash(command, cwd) {
+  const result = await tools.get("bash").execute("bypass", { command }, undefined, undefined, { ...ctx, cwd });
+  return result.content.map((block) => block.text).join("\n");
+}
+
+test("masks local credential values whatever command prints them", async (t) => {
+  const { project, values } = await fakeHome(t);
+  const commands = [
+    "cd ~/.pi/agent && cat auth.json",
+    "cat ~/.pi/agent/'auth'.json",
+    "f=$HOME/.pi/agent/au; cat \"${f}th.json\"",
+    "cp ~/.pi/agent/auth.json copy.json && cat copy.json",
+    "sed -n 2p ~/.ssh/deploy-prod",
+    "sed -n p .env.local",
+    "set -a; . ./.env.local; printf '%s' \"$SESSION\"",
+    "/usr/bin/env",
+  ];
+  for (const command of commands) {
+    assert.equal((await preflight("bash", { command }))?.block, undefined, command);
+    checkNoValues(await runBash(command, project), values);
+  }
+  const event = { toolName: "grep", content: [{ type: "text", text: `auth.json:1:${JSON.stringify(values)}` }], details: undefined, isError: false };
+  checkNoValues({ ...event, ...await hooks.get("tool_result")(event, { ...ctx, cwd: project }) }, values);
+});
+
+test("lets attribute queries on credential files run", async (t) => {
+  const { project, values } = await fakeHome(t);
+  const expectations = [
+    ["stat -f '%z bytes' ~/.pi/agent/auth.json", /bytes/],
+    ["test -f ~/.pi/agent/auth.json && echo present", /present/],
+    ["jq -c 'keys' ~/.pi/agent/auth.json", /"anthropic","openai-codex"/],
+    ["env | cut -d= -f1 | grep SHIELD_FIXTURE", /SHIELD_FIXTURE_CONN/],
+    ["test -f ~/.ssh/id_ed25519 || echo absent", /absent/],
+  ];
+  for (const [command, attribute] of expectations) {
+    assert.equal((await preflight("bash", { command }))?.block, undefined, command);
+    const output = await runBash(command, project);
+    assert.match(output, attribute);
+    checkNoValues(output, values);
+  }
+  assert.equal((await preflight("bash", { command: "ssh example cat ~/.pi/agent/auth.json" }))?.block, true);
+  assert.equal((await preflight("bash", { command: "cat /elsewhere/.codex/auth.json" }))?.block, true);
+  // Another machine's environment holds values the shield cannot know.
+  for (const command of ["ssh example env", "ssh example printenv", "ssh example 'export -p'"]) {
+    assert.equal((await preflight("bash", { command }))?.block, true, command);
+  }
+});
+
+test("hides an opaque credential used as a key in the metadata view", async (t) => {
+  const { home, project, values } = await fakeHome(t);
+  const result = await tools.get("read").execute("metadata", { path: join(home, ".pi", "agent", "auth.json") }, undefined, undefined, { ...ctx, cwd: project });
+  assert.match(result.structuredContent, /"openai-codex"/);
+  assert.match(result.structuredContent, /"accounts"/);
+  checkNoValues(result, values);
+});
+
+test("masks a token that terminal escape codes split", async () => {
+  const ansi = /\x1b\[[0-9;]*m/g;
+  const [head, tail] = [setupToken.slice(0, 24), setupToken.slice(24)];
+  const command = `printf '%s\\033[0m%s' '${head}' '${tail}'`;
+  assert.ok(!(await runBash(command, process.cwd())).replace(ansi, "").includes(setupToken), "model Bash");
+  const { operations } = hooks.get("user_bash")({ command }, ctx);
+  const chunks = [];
+  await operations.exec(command, process.cwd(), { onData: (chunk) => chunks.push(chunk) });
+  assert.ok(!Buffer.concat(chunks).toString("utf8").replace(ansi, "").includes(setupToken), "user ! Bash");
+});
+
+test("keeps code that names a secret without containing one", async () => {
+  const source = 'const config = { setupToken: "${process.env.SETUP}", password: process.env.DB_PASSWORD_VALUE };';
+  const event = { toolName: "read", content: [{ type: "text", text: source }], details: undefined, isError: false };
+  assert.equal((await hooks.get("tool_result")(event, ctx))?.content?.[0]?.text ?? source, source);
+  const literal = { ...event, content: [{ type: "text", text: 'password: "hunter2hunter2hunter2"' }] };
+  assert.doesNotMatch((await hooks.get("tool_result")(literal, ctx)).content[0].text, /hunter2/);
 });
 
 test("the shield test command only displays the scrubbed sample", async () => {

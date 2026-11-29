@@ -1,16 +1,10 @@
+import { knownValues as loadKnownValues, type KnownValue } from "./known-values.ts";
 import { SECRET_PATTERNS, type SecretPattern } from "./patterns.ts";
 
 const SECRET_FIELD = /^(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|setup[_-]?token|secret[_-]?value|secret[_-]?key|auth[_-]?token|private[_-]?key|client[_-]?secret|password|passwd)$/i;
 
-const SECRET_VARIABLE = /TOKEN|SECRET|PASSW|PRIVATE_KEY|API_?KEY|CREDENTIAL|ACCESS_KEY|SESSION_KEY/i;
-const METADATA_SUFFIX = /_(?:FILE|PATH|DIR|URL|NAME|ID|TTL|SECONDS|VALUES|MODE|ENABLED|TYPE)$/i;
-
-function knownEnvironmentValues(): string[] {
-  const values = Object.entries(process.env).flatMap(([name, value]) =>
-    value && value.length >= 8 && SECRET_VARIABLE.test(name) && !METADATA_SUFFIX.test(name) &&
-      !/^(?:[/~]|true$|false$|\d+$)/i.test(value) ? [value] : []);
-  return [...new Set(values)].sort((left, right) => right.length - left.length);
-}
+// Terminal escape codes (CSI and OSC) that could split a secret so the scan misses it.
+const ANSI = /\x1b\][\s\S]*?(?:\x07|\x1b\\|\x9c)|[\x1b\x9b][[\]()#;?]*(?:[<=>])?(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]/g;
 
 export interface ScrubResult<T = string> {
   value: T;
@@ -24,22 +18,23 @@ export interface ScrubResult<T = string> {
 export function scrubText(
   text: string,
   patterns: SecretPattern[] = SECRET_PATTERNS,
-  knownValues = knownEnvironmentValues(),
+  knownValues: KnownValue[] = loadKnownValues(),
 ): ScrubResult<string> {
   if (!text || typeof text !== "string") {
     return { value: text, redactedCount: 0, matchedTypes: [] };
   }
 
-  let result = text;
+  // Scan the text as a terminal shows it. When nothing matches, keep the original with its colours.
+  let result = text.includes("\x1b") || text.includes("\x9b") ? text.replace(ANSI, "") : text;
   let count = 0;
   const matched = new Set<string>();
 
-  for (const value of knownValues) {
+  for (const { value, replacement } of knownValues) {
     const parts = result.split(value);
     if (parts.length === 1) continue;
-    result = parts.join("[REDACTED_ENVIRONMENT_VALUE]");
+    result = parts.join(replacement);
     count += parts.length - 1;
-    matched.add("Known Environment Value");
+    matched.add("Known Local Value");
   }
 
   for (const pattern of patterns) {
@@ -61,6 +56,7 @@ export function scrubText(
     }
   }
 
+  if (count === 0) return { value: text, redactedCount: 0, matchedTypes: [] };
   return {
     value: result,
     redactedCount: count,
@@ -75,7 +71,7 @@ export function scrubValue<T = unknown>(
   input: T,
   patterns: SecretPattern[] = SECRET_PATTERNS,
   seen = new WeakSet<object>(),
-  knownValues = knownEnvironmentValues(),
+  knownValues: KnownValue[] = loadKnownValues(),
 ): ScrubResult<T> {
   if (input === null || input === undefined) {
     return { value: input, redactedCount: 0, matchedTypes: [] };

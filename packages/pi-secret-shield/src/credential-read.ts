@@ -3,6 +3,7 @@ import { access, open, readFile, realpath } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { parseEnv } from "node:util";
 import { detectSupportedImageMimeTypeFromFile, getAgentDir, type ReadOperations } from "@earendil-works/pi-coding-agent";
+import { nameLike } from "./known-values.ts";
 import { isProtectedPath } from "./preflight.ts";
 
 const MAX_METADATA_SOURCE_BYTES = 1024 * 1024;
@@ -28,7 +29,10 @@ function describeShape(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(describeShape);
   if (value === null) return "[null]";
   if (typeof value !== "object") return `[${typeof value}]`;
-  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, describeShape(entry)]));
+  // A key is an attribute when it reads as a name. An opaque key (an account token used as an index) is a value.
+  let opaque = 0;
+  return Object.fromEntries(Object.entries(value).map(([key, entry]) =>
+    [key.length < 16 || nameLike(key) ? key : `[opaque key ${++opaque}]`, describeShape(entry)]));
 }
 
 async function credentialMetadata(path: string): Promise<Buffer> {
