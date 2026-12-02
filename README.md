@@ -10,6 +10,7 @@ Pi loads each package from this checkout as a local package, so nothing is fetch
 vendor.json          # source, pinned version or commit, integrity and review notes for each package
 packages/<dir>/      # upstream contents (an npm tarball or a git commit, only the entry's paths when it lists some) with patches/<dir> applied, never edited by hand
 patches/<dir>/       # local changes, applied on top of packages/<dir> after each update
+notices/<dir>/       # license texts a vendored package embeds but does not ship, kept outside its unchanged contents
 packages/web/        # our own Pi package: code edited here; node_modules/ vendored from its lockfile and committed
 packages/web-tools/  # our own tooling, not loaded by Pi (e2e, MCP servers): pnpm-lock.yaml committed, node_modules/ installed by the dotfiles
 ```
@@ -19,6 +20,7 @@ packages/web-tools/  # our own tooling, not loaded by Pi (e2e, MCP servers): pnp
 | Dir | Upstream | Version |
 |---|---|---|
 | `pi-secret-shield` | [`pi-secret-shield`](https://www.npmjs.com/package/pi-secret-shield) (npm, MIT). Patched to expose credential metadata through `read`, mask known local credential values in every output, block secrets it cannot know locally, and filter Bash before Pi handles its output. `/shield` reports protection activity. | `vendor.json` |
+| `sh-syntax` | [`sh-syntax`](https://www.npmjs.com/package/sh-syntax) (npm, MIT; its WASM embeds mvdan/sh and the Go runtime, BSD-3-Clause): the shell parser `pi-secret-shield` imports, not loaded by Pi on its own | `vendor.json` |
 | `web` | ours (`source: own`): the tools `web_search` and `fetch_content`, with `@mozilla/readability`, `linkedom`, `turndown` and `unpdf` vendored | `package.json` and `pnpm-lock.yaml` |
 | `web-tools` | ours (`source: own`), not loaded by Pi: e2e, `@e2e-dev/web` and chrome-devtools-mcp, pinned; `node_modules` installed by the dotfiles | `package.json` and `pnpm-lock.yaml` |
 | `e2e` | [`e2e`](https://www.npmjs.com/package/e2e) (npm, Apache-2.0): only the skill `e2e` | the `e2e` version of `packages/web-tools` |
@@ -47,6 +49,7 @@ No script: upstream changes are followed through GitHub's per-path commit feeds,
 - `https://github.com/emilkowalski/skills/commits/main/skills.atom` (`emilkowalski-skills`: one feed for the whole `skills` directory, since new skills appear there)
 
 - `https://github.com/marceloid/pi-secret-shield/commits/main.atom`
+- `https://github.com/un-ts/sh-syntax/releases.atom` (`sh-syntax`: the parser of the shield's Bash preflight)
 - `https://github.com/unjs/unpdf/releases.atom` (`web`: its bundled pdf.js parses untrusted files)
 - `https://github.com/FxEmbed/FxEmbed/commits/main/src/realms/api.atom` (`web`: FxTwitter's API, an external service `fetch_content` depends on)
 - `https://github.com/e2e-inc/e2e/releases.atom` (`web-tools`: e2e and its web engine, and the vendored skill `e2e`)

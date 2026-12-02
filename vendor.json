@@ -30,6 +30,37 @@
       ],
       "review": "No runtime dependencies or lifecycle install scripts. The extension uses Pi's shell, read and settings APIs. It resolves protected file paths, reduces supported credential files to metadata in memory, reads local credential files, SSH private keys and dotenv files in memory to mask their values, and filters tool results locally. It makes no network calls and does not resolve vault values. Existing Pi shell operations handle subprocesses and write any truncated output only after the filter."
     },
+    "sh-syntax": {
+      "source": "npm",
+      "name": "sh-syntax",
+      "version": "0.8.7",
+      "repository": "https://github.com/un-ts/sh-syntax",
+      "upstreamTag": "v0.8.7 (commit 07ca4b77a2603f7784b2f43c15e80cdbba6bafa1)",
+      "integrity": "sha512-zaJUdXFCbDFgtREm3KiqvX3dBlngGY0tumPzHvC5RqX67UuaBLIIZqb16MCbYLGyk5rPYrM+5FlghF+w6WdVUw==",
+      "license": "MIT",
+      "vendoredAt": "2026-12-02",
+      "testedWithPi": "1.7.0",
+      "patches": [],
+      "review": "Library, not a Pi package: no pi key and no skills, so Pi loads it only through an import from pi-secret-shield. Tarball contents unchanged (53 files). No dependencies, no lifecycle scripts. The Node ESM entry lib/index.js reads ../main.wasm with fs.readFile and runs it on the Go WebAssembly runtime of vendors/wasm_exec.cjs. lib/shim.js sets globalThis.fs (Node fs), globalThis.crypto (randomFillSync) and globalThis.performance when they are absent; in Pi, globalThis.fs is absent, so the Go runtime writes its stdout and stderr (a panic, for instance) through Node fs to the process descriptors. wasm_exec.cjs also defines globalThis.Go. The WASM imports only the gojs runtime and syscall/js, so the Go program can reach JS values but has no host import of its own; its strings show no os/exec or net/http. The browser and workerd entries fetch main.wasm by URL and are not used under Node. main.wasm is built with Go 1.27.4 from mvdan.cc/sh/v3 at 6f0102cc00b2 (go.mod of the upstream tag); both are BSD-3-Clause, and the tarball has only the package MIT LICENSE and the Go header of wasm_exec.cjs, so their license texts, required for a binary redistribution, are kept in notices/sh-syntax (see notices). The upstream go.sum lists other modules only for tests; the strings of main.wasm show no Go module besides mvdan.cc/sh/v3 and sh-syntax's own code.",
+      "notices": [
+        {
+          "file": "notices/sh-syntax/go-LICENSE",
+          "component": "Go runtime and standard library, and vendors/wasm_exec.cjs",
+          "license": "BSD-3-Clause",
+          "version": "go1.27.4 (tag commit 7b2881024c95a11ddb86663a616340aa3a88b67f)",
+          "source": "https://github.com/golang/go/blob/go1.27.4/LICENSE",
+          "gitBlob": "2a7cf70da6e498df9c11ab6a5eaa2ddd7af34da4"
+        },
+        {
+          "file": "notices/sh-syntax/mvdan-sh-LICENSE",
+          "component": "mvdan.cc/sh/v3",
+          "license": "BSD-3-Clause",
+          "version": "v3.14.1-0.20261114222558-6f0102cc00b2 (commit 6f0102cc00b2024fdffb1f6b8a15d0d586cd5324)",
+          "source": "https://github.com/mvdan/sh/blob/6f0102cc00b2024fdffb1f6b8a15d0d586cd5324/LICENSE",
+          "gitBlob": "2a5268e5f1d41a58db0a82ce98df1a5c4edcb4a8"
+        }
+      ]
+    },
     "infisical-ai-skills": {
       "source": "git",
       "repository": "https://github.com/Infisical/ai-skills",
