@@ -11,7 +11,7 @@ import { protectBashOutput } from "./bash-output.ts";
 import { credentialPath, credentialReadOperations } from "./credential-read.ts";
 import { SECRET_PATTERNS } from "./patterns.ts";
 import { knownValues } from "./known-values.ts";
-import { isDangerousBashCommand } from "./preflight.ts";
+import { BLOCK_REASONS, bashVerdict } from "./preflight.ts";
 import { scrubText, scrubValue, type ScrubResult } from "./scrubber.ts";
 
 function toolPath(path: string, cwd: string): string {
@@ -69,9 +69,8 @@ export default function piSecretShield(pi: ExtensionAPI) {
       }
     } else if (event.toolName === "bash") {
       const command = event.input.command;
-      if (typeof command === "string" && isDangerousBashCommand(command, ctx.cwd)) {
-        reason = "Command blocked because it can print secrets the shield cannot mask: a credential on another machine or outside its standard location, or a command that prints a secret. Local credential files at their standard locations stay readable with their values masked. Use pi auth check for provider status, or the Infisical skill for vault inventory and runtime injection.";
-      }
+      const verdict = typeof command === "string" ? await bashVerdict(command, ctx.cwd) : undefined;
+      if (verdict?.kind === "block") reason = BLOCK_REASONS[verdict.reason];
     }
     if (!reason) return;
     blockedCount++;

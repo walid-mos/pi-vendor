@@ -9,7 +9,7 @@
       "integrity": "sha512-5OQSAis4rYRyOoeFIhavQSmi7P5ib8aMn9OPFWQasmPlIjuVXkuHNTvSzFJPytjpxVaFsqgZ5phJtZ5NBi846Q==",
       "license": "MIT",
       "vendoredAt": "2026-11-29",
-      "testedWithPi": "1.6.0",
+      "testedWithPi": "1.7.0",
       "patches": [
         {
           "file": "0001-protect-secret-reads-and-tool-output.patch",
@@ -26,9 +26,13 @@
         {
           "file": "0004-mask-known-values-instead-of-blocking.patch",
           "reason": "Path blocking let obfuscated reads through and blocked attribute queries. Mask the values of local credential files, SSH private keys, dotenv files and secret environment variables in every output, strip terminal escape codes before scanning, hide opaque keys in the metadata view, keep code expressions intact, and block only values the shield cannot know: remote credentials and environments, credential files outside their standard location, and secret-printing commands."
+        },
+        {
+          "file": "0005-analyse-remote-commands-by-their-syntax.patch",
+          "reason": "The text rule refused any command naming a remote tool next to an environment or .env word: shell options (set -e), env launchers, hc send text, grep patterns, and remote file-name or count queries. Read Bash syntax with the vendored sh-syntax parser to find what runs on another machine, in a container or in an hc terminal (ssh reparsing, docker, kubectl, pct, lxc and incus argument vectors, hc run and hc exec, sudo, env, shells with -c, eval, xargs, find -exec, heredocs and pipes), block environment dumps and traces there, allow only a listed command with validated options (ls, stat, find, test, wc, grep or rg counting or listing, an in-place sed substitution or deletion, static echo) in a remote call that names a credential or .env file, and keep the text rule for commands, options (ssh -o RemoteCommand, -F) and actions (docker run, compose config, copies, hc keys) it does not model. Refusals give a fixed reason per rule, without echoing the command."
         }
       ],
-      "review": "No runtime dependencies or lifecycle install scripts. The extension uses Pi's shell, read and settings APIs. It resolves protected file paths, reduces supported credential files to metadata in memory, reads local credential files, SSH private keys and dotenv files in memory to mask their values, and filters tool results locally. It makes no network calls and does not resolve vault values. Existing Pi shell operations handle subprocesses and write any truncated output only after the filter."
+      "review": "No runtime dependencies or lifecycle install scripts. The extension uses Pi's shell, read and settings APIs. It resolves protected file paths, reduces supported credential files to metadata in memory, reads local credential files, SSH private keys and dotenv files in memory to mask their values, and filters tool results locally. It makes no network calls and does not resolve vault values. Existing Pi shell operations handle subprocesses and write any truncated output only after the filter. The Bash preflight imports ../../sh-syntax/lib/index.js (packages/sh-syntax, reviewed separately) and parses a command only when it names a remote tool; a parser failure other than a syntax error is thrown, and Pi then blocks the call."
     },
     "sh-syntax": {
       "source": "npm",

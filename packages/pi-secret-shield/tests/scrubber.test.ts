@@ -225,6 +225,71 @@ test("lets attribute queries on credential files run", async (t) => {
   }
 });
 
+// Command shapes the text rule refused in real sessions, with generic hosts, keys and files. None of them can print
+// another machine's environment or the contents of a sensitive file.
+test("runs remote commands whose syntax cannot print a secret", async () => {
+  const commands = [
+    "hc run --on vps 'set -euo pipefail; make test'",
+    "ssh example 'set -o pipefail; systemctl status app'",
+    "ssh example 'env APP_MODE=dev ./server'",
+    "docker exec app env NODE_ENV=test node --version",
+    "kubectl exec pod -- sh -c 'set -e; ls /srv'",
+    "ssh example bash -s <<'EOF'\nset -eu\nenv LANG=C sort list.txt\nEOF",
+    "hc send t2 \"check whether set -e and env FOO=1 are needed\"",
+    "grep -n 'pct set\\|pct exec' deploy.sh",
+    "printf '%s\\n' 'ssh example env' > notes.md",
+    "ssh example 'find /opt -name \".env\"'",
+    "ssh example 'grep -c \"^API_KEY=\" .env.app'",
+    "ssh example \"sed -i 's|^API_KEY=.*|API_KEY=replacement|' .env.app\"",
+    "ssh example 'ls -la /srv/app/.env.app && test -f /srv/.codex/auth.json'",
+  ];
+  for (const command of commands) assert.equal((await preflight("bash", { command }))?.block, undefined, command);
+});
+
+test("still refuses remote commands that can print a secret", async () => {
+  const commands = [
+    "ssh example 'grep -n \"^API_KEY\" .env.app'",
+    "ssh example 'grep \"^API_KEY\" .env.app | sed \"s/=.*/=x/\"'",
+    "ssh example 'cd /srv && cat .env.app'",
+    "ssh example 'find /srv -name .env -exec cat {} +'",
+    "ssh example 'sed -i \"s/a/b/w /dev/stdout\" .env.app'",
+    "ssh example 'grep -c API_KEY .env.app; systemctl restart app'",
+    "ssh example 'set -x; deploy'",
+    "docker exec app printenv API_KEY",
+    "docker exec app sh -c 'env | sort'",
+    "hc run --on vps printenv",
+    "sudo -u app ssh example 'export -p'",
+    "bash -c \"ssh example printenv\"",
+    "ssh example \"python3 -c 'import os; print(os.environ)'\"",
+    "ssh example \"cd $APP_DIR && env\"",
+    "echo env | ssh example",
+    "ssh example 'env' (",
+    "infisical secrets get API_KEY",
+  ];
+  for (const command of commands) assert.equal((await preflight("bash", { command }))?.block, true, command);
+  const { reason } = await preflight("bash", { command: "ssh example 'grep -n \"^API_KEY\" .env.app'" });
+  assert.doesNotMatch(reason, /API_KEY|example/, "the reason must not echo the command");
+});
+
+// Shapes the text rule refused that the first syntax analysis let through: a command supplied by ssh configuration,
+// options of an action it does not model, substitutions in an unquoted heredoc, keys typed into a terminal, and
+// operands that wrappers, expansions or stream paths fill.
+test("keeps refusing what the analysis does not model", async () => {
+  const commands = [
+    "ssh -o RemoteCommand=printenv example",
+    "ssh -o ProxyCommand=\"sh -c 'env >&2'\" example uptime",
+    "docker compose --env-file .env config",
+    "ssh example 'cat <<EOF\n$(printenv)\nEOF'",
+    "cat <<EOF\n$(ssh example printenv)\nEOF",
+    "hc keys t2 printenv Enter",
+    "ssh example 'xargs -a .env.app echo'",
+    "ssh example 'cp .env.app /dev/stdout'",
+    "ssh example 'wc -l --files0-from=.env.app'",
+    "ssh example 'ls \"$API_KEY\" .env.app'",
+  ];
+  for (const command of commands) assert.equal((await preflight("bash", { command }))?.block, true, command);
+});
+
 test("hides an opaque credential used as a key in the metadata view", async (t) => {
   const { home, project, values } = await fakeHome(t);
   const result = await tools.get("read").execute("metadata", { path: join(home, ".pi", "agent", "auth.json") }, undefined, undefined, { ...ctx, cwd: project });
