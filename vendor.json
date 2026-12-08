@@ -153,6 +153,56 @@
       "patches": [],
       "review": "Markdown only (18 SKILL.md, 8 companion files next to them, LICENSE): no scripts, no executable files. Reviewed by scanning every file for shell commands, URLs, HTML comments and invisible characters, and by reading each frontmatter; the bodies were not read line by line. No install or network command is given to the agent; the skills tell it to edit the project's code, and learn-taste to write the user's design corrections into the project's DESIGN.md, a project skill or a lint check. URLs are documentation links (library sites, emilkowal.ski, easing tools). Zero-width spaces in improve-animations/PLAN-TEMPLATE.md only escape nested code fences. Left out: animate-expo (React Native and Expo) and write-swift (Swift), not web front end; ask-emil, animate, animation-performance and mobile-native still name them. ask-emil, learn-taste, pick-ui-library, prototype and review-animations set disable-model-invocation: they load only when called by name. harness check.sh reports those five descriptions without a 'Use when' and emil-design-eng's body over 500 lines (680): upstream style, kept."
     },
+    "jakubkrehel-skills": {
+      "source": "git",
+      "repository": "https://github.com/jakubkrehel/skills",
+      "commit": "6d2a28b2c2fe56c853c4c5be6eebaac669a1e663",
+      "paths": [
+        "skills/better-accessibility",
+        "skills/better-colors",
+        "skills/better-interface",
+        "skills/better-layout",
+        "skills/better-motion",
+        "skills/better-typography",
+        "skills/better-ui",
+        "skills/better-writing",
+        "skills/break",
+        "skills/build-design",
+        "skills/explain-interface",
+        "skills/interface-review",
+        "skills/state-machine",
+        "skills/variant",
+        "skills/viewport-audit",
+        "LICENSE"
+      ],
+      "integrity": {
+        "gitTrees": {
+          "skills/better-accessibility": "8909adb2d824a7757bc6b332b98277b076c06c1a",
+          "skills/better-colors": "3c3e731f1102df49cdd1f55d7ed8d34188d5c364",
+          "skills/better-interface": "03cb6427643188ad5ef76400bb46db5df8a27180",
+          "skills/better-layout": "cd8a4735b4bc3f1bd0f7bc84a7e2838bd354d97d",
+          "skills/better-motion": "fbcd0de994deb95d50db3b952dcfad7bce875b09",
+          "skills/better-typography": "cb24788c1816fa115ec38ac113a1f2f6faa5fa65",
+          "skills/better-ui": "ae1d93e57d1c83da9232bb00c3a5ea723e687c4c",
+          "skills/better-writing": "97bbdc122d2ba81755eb5be41870588d274430f1",
+          "skills/break": "e74a8fdc5220baecfaa9cb192360093ac00e1850",
+          "skills/build-design": "28a38cd30badf8fe9b8470a798f5bfe5224c0ded",
+          "skills/explain-interface": "5cba41db62faa0bc9c334c19e7326f5f8ccdfe27",
+          "skills/interface-review": "fb445a4ba1cd5b5dfee2f76daa9020811ff075f8",
+          "skills/state-machine": "332a540b521abdc9d04a5115795ebccc95372b34",
+          "skills/variant": "ed032836dd40dd22553052eb6ef268ca640c1113",
+          "skills/viewport-audit": "b79e3472bb28c5bd4049044323751e1d342461ce",
+          "LICENSE": "6a067e906e1346e640a0cda6ed37c5fb793104e4"
+        },
+        "contentSha256": "4c288c609649cf37d8ad2671d81ef4065a0c6c4fd01f1cb2649f1fc14f3f46a1",
+        "contentSha256Method": "cd packages/jakubkrehel-skills && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 (LC_ALL=C: the order of sort, and so the hash, otherwise depends on the locale)"
+      },
+      "license": "MIT",
+      "vendoredAt": "2026-12-08",
+      "testedWithPi": "1.7.0",
+      "patches": [],
+      "review": "Markdown only (15 SKILL.md, 52 companion Markdown files next to them, 15 agents/openai.yaml, LICENSE): no scripts, no executable files. Each agents/openai.yaml is Codex display metadata (a name, a short description, allow_implicit_invocation), kept because each skill directory is taken whole. Reviewed by scanning every file for shell commands, URLs, HTML comments and invisible characters (none), by reading each frontmatter, by reading in full the SKILL.md of viewport-audit, explain-interface, build-design and break and the companion files that give commands (viewport-audit browsers.md, no-browser.md and reporting.md, explain-interface no-browser.md, build-design figma.md), and by scanning state-machine, variant, interface-review and better-interface for what they write, run and delete; the bodies of the better-* domain skills were not read line by line. No skill installs anything (viewport-audit says to install nothing). Commands given to the agent: viewport-audit drives agent-browser or the project's own Playwright, keeps its scripts and notes in a temporary directory and saves its evidence to ~/Desktop/viewport-audit, or to the project root listed in .git/info/exclude; explain-interface fetches a page and its stylesheets with curl into a mktemp directory, or reads it through chrome-devtools-mcp; interface-review runs git fetch, gh pr view, diff and status and git worktree add under /tmp, and forbids checkout, switch and stash; build-design calls the Figma MCP when one is connected. break, state-machine and variant write a throwaway route or picker into the project and delete it on the user's word. URLs are localhost examples only; HTML comments sit inside code examples. Our rules win where they differ: pi-agent skills/web picks the browser tools in place of agent-browser, Playwright and chrome-devtools-mcp, and skills/frontend keeps native constraints off form controls (better-accessibility forms.md marks required fields with native required). Left out: afk (works on a project unattended and commits on a local branch) and upskill (reads past agent sessions and builds skills and hooks), not interface design; no kept skill names them. The separate repository jakubkrehel/make-interfaces-feel-better is not vendored: this repository renamed that skill to better-ui and split its topics into the better-* skills. break, explain-interface, interface-review, state-machine, variant and viewport-audit set disable-model-invocation: they load only when called by name. harness check-skill.sh reports, for every skill, upstream style that differs from ours (descriptions without 'Use when' or 'Our rules for', titles, numbered headings, companion files outside references/): kept."
+    },
     "web": {
       "source": "own",
       "dependencies": {

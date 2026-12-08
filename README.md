@@ -26,6 +26,7 @@ packages/web-tools/  # our own tooling, not loaded by Pi (e2e, MCP servers): pnp
 | `e2e` | [`e2e`](https://www.npmjs.com/package/e2e) (npm, Apache-2.0): only the skill `e2e` | the `e2e` version of `packages/web-tools` |
 | `infisical-ai-skills` | [`Infisical/ai-skills`](https://github.com/Infisical/ai-skills) (git, MIT): only `infisical-self-host`, `infisical-access-control`, `infisical-setup` | commit `4bd1270` |
 | `emilkowalski-skills` | [`emilkowalski/skills`](https://github.com/emilkowalski/skills) (git, MIT): its web front-end skills (design engineering and animation), without `animate-expo` and `write-swift` | commit `64eb3de` |
+| `jakubkrehel-skills` | [`jakubkrehel/skills`](https://github.com/jakubkrehel/skills) (git, MIT): its interface design skills (`better-*` and the tools around them), without `afk` and `upskill` | commit `6d2a28b` |
 
 The Magpie gateway is declared directly in Pi's `models.json` (provider `magpie`), so no provider extension is needed.
 Herdr's agent manuals are not vendored: they ship inside its binaries (`hc --skill`, `herdr-app --skill`) and always
@@ -47,6 +48,7 @@ No script: upstream changes are followed through GitHub's per-path commit feeds,
 - `https://github.com/Infisical/ai-skills/commits/main/skills/infisical-access-control.atom`
 
 - `https://github.com/emilkowalski/skills/commits/main/skills.atom` (`emilkowalski-skills`: one feed for the whole `skills` directory, since new skills appear there)
+- `https://github.com/jakubkrehel/skills/commits/main/skills.atom` (`jakubkrehel-skills`: one feed for the whole `skills` directory, since new skills appear there)
 
 - `https://github.com/marceloid/pi-secret-shield/commits/main.atom`
 - `https://github.com/un-ts/sh-syntax/releases.atom` (`sh-syntax`: the parser of the shield's Bash preflight)
