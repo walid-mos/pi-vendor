@@ -55,7 +55,12 @@ export default function piSecretShield(pi: ExtensionAPI) {
     },
   });
 
-  pi.on("user_bash", (_event, ctx) => {
+  pi.on("user_bash", async (event, ctx) => {
+    const verdict = await bashVerdict(event.command, event.cwd);
+    if (verdict.kind === "block") {
+      blockedCount++;
+      return { result: { output: "[pi-secret-shield] " + BLOCK_REASONS[verdict.reason], exitCode: 1, cancelled: false, truncated: false } };
+    }
     const settings = SettingsManager.create(ctx.cwd, undefined, { projectTrusted: ctx.isProjectTrusted() });
     return { operations: protectBashOutput(createLocalBashOperations({ shellPath: settings.getShellPath() }), recordRedactions) };
   });

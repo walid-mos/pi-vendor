@@ -44,6 +44,11 @@ test("blocks the credential-file diagnostic before SSH or Python runs", async ()
   assert.equal((await preflight("bash", { command: "ssh example magpie accounts claude" }))?.block, undefined);
 });
 
+test("allows searching documentation for a secret command as literal text", async () => {
+  const command = "grep -F 'infisical secrets get' docs.md";
+  assert.equal((await preflight("bash", { command }))?.block, undefined);
+});
+
 test("reads credential attributes without emitting even opaque values", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "shield-metadata-"));
   try {
@@ -303,7 +308,7 @@ test("masks a token that terminal escape codes split", async () => {
   const [head, tail] = [setupToken.slice(0, 24), setupToken.slice(24)];
   const command = `printf '%s\\033[0m%s' '${head}' '${tail}'`;
   assert.ok(!(await runBash(command, process.cwd())).replace(ansi, "").includes(setupToken), "model Bash");
-  const { operations } = hooks.get("user_bash")({ command }, ctx);
+  const { operations } = await hooks.get("user_bash")({ command, cwd: ctx.cwd }, ctx);
   const chunks = [];
   await operations.exec(command, process.cwd(), { onData: (chunk) => chunks.push(chunk) });
   assert.ok(!Buffer.concat(chunks).toString("utf8").replace(ansi, "").includes(setupToken), "user ! Bash");

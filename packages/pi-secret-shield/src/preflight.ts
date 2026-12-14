@@ -6,15 +6,15 @@ import { analyseCommand, CREDENTIAL_FILE, CREDENTIAL_OPERAND, legacyRemoteRule, 
 // Local credential files at their standard locations need no block: their values are masked in every output,
 // so commands that read their attributes (names, presence, size) run. Blocked instead: commands whose values
 // the shield cannot know locally, which are another machine's files and environment, credential files elsewhere,
-// and the commands that exist to print a secret. What runs elsewhere is read from the command's syntax
-// (shell-analysis.ts); a command it cannot read keeps the text rule.
+// and commands that print secrets. Shell analysis recognises Infisical calls and remote operations.
+// Text rules cover unsupported syntax and the other credential commands.
 const CREDENTIAL_PATH = new RegExp(`(?:^|/)${CREDENTIAL_FILE}$`, "i");
 const CREDENTIAL_TOKEN = new RegExp(`(?:^|[\\s"'\\x60:=(<])([^\\s"'\\x60:=;|&()<>]*?${CREDENTIAL_FILE})(?=$|[\\s"'\\x60:;,|&)>\\]])`, "gi");
 const ENV_FILE = /(?:^|\/)\.env(?:\..+)?$/i;
 const ENV_TEMPLATE = /(?:^|\/)\.env\.(?:example|sample|template|dist|defaults)$/i;
 
-const VALUE_COMMAND = /(?:^|[\s/"'`;&|(])(?:infisical\s+(?:(?:sm|secrets-manager)\s+)?secrets(?:\s+(?:get|export)\b|(?=\s*(?:$|[;|&'"`)])))|doppler\s+secrets\b|pi\s+auth\s+print-(?:api-key|bearer-token)\b|claude\s+setup-token\b|magpie\s+(?:daemon\s+web\b|accounts\s+export\b|gateway-key\s+(?:list|add|rotate|issue)\b))/i;
-const HELP_COMMAND = /^\s*(?:infisical(?:\s+(?:sm|secrets-manager))?\s+secrets(?:\s+(?:get|export))?|doppler\s+secrets|pi\s+auth\s+print-(?:api-key|bearer-token)|claude\s+setup-token|magpie\s+(?:daemon\s+web|accounts\s+export|gateway-key\s+(?:list|add|rotate|issue)))\s+(?:-h|--help)\s*$/i;
+const VALUE_COMMAND = /(?:^|[\s/"'`;&|(])(?:doppler\s+secrets\b|pi\s+auth\s+print-(?:api-key|bearer-token)\b|claude\s+setup-token\b|magpie\s+(?:daemon\s+web\b|accounts\s+export\b|gateway-key\s+(?:list|add|rotate|issue)\b))/i;
+const HELP_COMMAND = /^\s*(?:doppler\s+secrets|pi\s+auth\s+print-(?:api-key|bearer-token)|claude\s+setup-token|magpie\s+(?:daemon\s+web|accounts\s+export|gateway-key\s+(?:list|add|rotate|issue)))\s+(?:-h|--help)\s*$/i;
 const PI_AUTH_CREDENTIALS = /(?:^|[\s/"'`;&|(])pi\s+auth\s+check\b[^\n;|&]*[\s"']--credentials(?=$|[\s="'`;&|)])/i;
 
 export function isProtectedPath(path: string): boolean {
@@ -52,10 +52,11 @@ const ALLOW: BashVerdict = { kind: "allow" };
 export async function bashVerdict(command: string, cwd = process.cwd()): Promise<BashVerdict> {
   if (VALUE_COMMAND.test(command) && !HELP_COMMAND.test(command)) return { kind: "block", reason: "secret-command" };
   if (PI_AUTH_CREDENTIALS.test(command)) return { kind: "block", reason: "secret-command" };
+  const { findings, localText } = await analyseCommand(command);
+  if (findings.has("secret-command")) return { kind: "block", reason: "secret-command" };
   if (!mentionsRemote(command)) {
     return CREDENTIAL_OPERAND.test(command) && unknownCredentialPath(command, cwd) ? { kind: "block", reason: "credential-location" } : ALLOW;
   }
-  const { findings, localText } = await analyseCommand(command);
   if (findings.has("remote-environment")) return { kind: "block", reason: "remote-environment" };
   if (findings.has("remote-file")) return { kind: "block", reason: "remote-file" };
   // The text rule the shield applied before the analysis, unchanged for the commands the analysis cannot read.

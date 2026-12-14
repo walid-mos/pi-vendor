@@ -2,14 +2,14 @@ import { basename } from "node:path";
 import { parse, ParseError } from "../../sh-syntax/lib/index.js";
 import type { Command, DeclClause, File, Redirect, Stmt, Word, WordPart } from "../../sh-syntax/lib/ast-types.js";
 
-// What a Bash command runs on another machine, in a container or in a terminal of the hc server, read from its syntax
-// with the vendored sh-syntax parser (mvdan/sh): command positions, quotes, pipelines, redirections, substitutions,
+// What a Bash command runs locally or remotely, read from its syntax with the vendored sh-syntax parser (mvdan/sh):
+// command positions, quotes, pipelines, redirections, substitutions,
 // heredocs, and the commands that launchers run (sudo, env, bash -c, ssh, docker exec, hc run...). Nothing is executed
 // and no expansion is guessed: a command whose effect depends on a value known only at run time, an option this file
 // does not know, or text the parser rejects makes the whole analysis "unanalysed".
 
 /** Why a command is refused. */
-export type Finding = "remote-environment" | "remote-file" | "unanalysed";
+export type Finding = "secret-command" | "remote-environment" | "remote-file" | "unanalysed";
 
 export interface Analysis {
   findings: Set<Finding>;
@@ -27,12 +27,13 @@ const SCRIPT_ENVIRONMENT = /(?<![\w./-])(?:printenv|env|set|export\s+-p|declare\
 // nothing after it, printenv, or an environment API. Not set, which is also an ordinary subcommand name.
 const TOOL_ENVIRONMENT = /(?<![\w./-])printenv(?![\w.-])|(?<![\w./=-])env(?=\s*(?:$|[;&|)]))|\bos\.environ\b|\bprocess\.env\b/;
 const INTERPRETER = /^(?:python[\d.]*|node(?:js)?|deno|bun|perl[\d.]*|ruby[\d.]*|php[\d.]*|g?awk|mawk|nawk|jq|lua[\d.]*|tclsh|osascript|Rscript|source|\.)$/;
+const LEGACY_INFISICAL = /(?:^|[\s/"'`;&|(])infisical\s+(?:(?:sm|secrets-manager)\s+)?(?:export\b|secrets(?:\s+(?:get|export)\b|(?=\s*(?:$|[;|&'"`)]))))/i;
 const REMOTE_WORD = /(?:^|[\s;|&(`'"])(?:ssh|scp|sftp|rsync|mosh|hc|docker|podman|kubectl|lxc|incus|pct)(?=\s)/;
 export const CREDENTIAL_OPERAND = new RegExp(`(?:^|[\\s/"'\\x60:=(])${CREDENTIAL_FILE}(?=$|[\\s"'\\x60:;,|&)>\\]])`, "i");
 const LEGACY_DOTENV = /(?:^|[\s/"'`=(<])\.env(?:\.(?!example\b|sample\b|template\b|dist\b|defaults\b)[\w.-]+)?(?=$|[\s;|&'"`)>])/m;
 const LEGACY_ENVIRONMENT = /(?<![\w./-])(?:printenv|env|set|export\s+-p|declare\s+-[a-z]*x[a-z]*)(?![\w.-])|\bos\.environ\b|\bprocess\.env\b/;
 
-// Programs whose arguments are data: they never run them as commands and never print the environment.
+// Programs treated as data readers or ordinary utilities by the remote environment heuristic.
 const DATA = new Set([
   "cd", "pwd", "true", "false", ":", "exit", "return", "set", "unset", "shift", "wait", "umask", "shopt", "sleep",
   "read", "echo", "printf", "test", "[", "ls", "stat", "wc", "du", "df", "file", "find", "grep", "egrep", "fgrep", "rg", "sed",
@@ -43,6 +44,8 @@ const DATA = new Set([
   "ps", "kill", "pkill", "pgrep", "date", "hostname", "whoami", "id", "uname", "uptime", "free", "which", "type",
   "ss", "netstat", "ip", "ping", "dig", "nslookup",
 ]);
+// These commands treat literal Infisical text in arguments or stdin as data. Shell substitutions are analysed separately.
+const LITERAL_TEXT = new Set(["cat", "echo", "egrep", "fgrep", "grep", "printf"]);
 // Commands that print nothing, whatever their operands: in a remote call that names a sensitive file they run as is.
 const SILENT = new Set(["cd", "pwd", "true", "false", ":", "exit", "return", "sleep", "test", "["]);
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash"]);
@@ -151,6 +154,47 @@ function readOptions(args: Arg[], from: number, spec: OptionSpec): Options | und
   return { next: index, seen, given };
 }
 
+const INFISICAL_GLOBAL_OPTIONS = {
+  flags: "hv", values: "l",
+  long: { help: false, version: false, domain: true, "log-destination": true, "log-format": true,
+    "log-level": true, org: true, profile: true, silent: false, telemetry: false },
+};
+const INFISICAL_SECRET_OPTIONS = {
+  flags: INFISICAL_GLOBAL_OPTIONS.flags, values: "lefot",
+  long: { ...INFISICAL_GLOBAL_OPTIONS.long, env: true, expand: false, format: true, "include-imports": false,
+    output: true, "output-file": true, path: true, plain: false, projectId: true, recursive: false,
+    "secret-overriding": false, tags: true, template: true, token: true },
+};
+const INFISICAL_NON_READING_ACTIONS = new Set(["agent-proxy", "create", "delete", "folders", "generate-example-env", "set", "update"]);
+
+function infisicalHelp(options: Options, length: number): boolean {
+  return options.next === length && !options.given.has("help") && (options.seen.has("h") || options.seen.has("help"));
+}
+
+function infisicalPrints(args: Arg[]): boolean {
+  let options = readOptions(args, 1, INFISICAL_GLOBAL_OPTIONS);
+  if (!options) return true;
+  const namespace = args[options.next]?.value;
+  if (namespace === "sm" || namespace === "secrets-manager") {
+    options = readOptions(args, options.next + 1, INFISICAL_GLOBAL_OPTIONS);
+    if (!options) return true;
+  }
+  const action = args[options.next];
+  if (!action) return false;
+  if (action.value === undefined) return true;
+  if (action.value !== "secrets" && action.value !== "export") return false;
+  const operands = readOptions(args, options.next + 1, INFISICAL_SECRET_OPTIONS);
+  if (!operands) return true;
+  if (infisicalHelp(operands, args.length)) return false;
+  if (action.value === "export") return true;
+  const verb = args[operands.next]?.value;
+  if (verb === undefined) return true; // Listing is the default even when the command takes options.
+  if (INFISICAL_NON_READING_ACTIONS.has(verb)) return false;
+  if (verb !== "get" && verb !== "export") return true;
+  const flags = readOptions(args, operands.next + 1, INFISICAL_SECRET_OPTIONS);
+  return !flags || !infisicalHelp(flags, args.length);
+}
+
 function unescapeBare(text: string): string {
   return text.replace(/\\\n/g, "").replace(/\\(.)/gs, "$1");
 }
@@ -214,8 +258,10 @@ class Analyzer {
       file = await parse(source);
     } catch (error) {
       // A command Bash would reject, or syntax mvdan/sh does not support: nothing it runs can be known.
-      if (error instanceof ParseError) return void this.findings.add("unanalysed");
-      throw error;
+      if (!(error instanceof ParseError)) throw error;
+      this.findings.add("unanalysed");
+      if (LEGACY_INFISICAL.test(source)) this.findings.add("secret-command");
+      return;
     }
     const bytes = Buffer.from(source, "utf8");
     for (const stmt of file.stmts) await this.stmt(stmt, frame, stdin, bytes);
@@ -315,11 +361,9 @@ class Analyzer {
 
   async argv(args: Arg[], frame: Frame, stdin: Stdin): Promise<void> {
     const name = args[0].value;
-    if (name === undefined) {
-      this.recordAll(args, frame);
-      return void this.findings.add("unanalysed");
-    }
+    if (name === undefined) return this.unanalysed(args, frame);
     const program = basename(name);
+    if (program.toLowerCase() === "infisical" && infisicalPrints(args)) this.findings.add("secret-command");
     switch (program) {
       case "sudo": return this.sudo(args, frame, stdin);
       case "env": return this.env(args, frame, stdin);
@@ -347,6 +391,7 @@ class Analyzer {
   unanalysed(args: Arg[], frame: Frame): void {
     this.recordAll(args, frame);
     this.findings.add("unanalysed");
+    if (LEGACY_INFISICAL.test(args.map((arg) => arg.raw).join(" "))) this.findings.add("secret-command");
   }
 
   // A launcher that runs the rest of its arguments as a command, after its options.
@@ -599,16 +644,17 @@ class Analyzer {
     if (frame.remote && !namesOnly) frame.remote.unconstrained = true;
   }
 
-  // A command that runs no other command given here.
+  // A command without a syntax rule for nested invocations.
   async leaf(program: string, args: Arg[], frame: Frame, stdin: Stdin, opaque = false): Promise<void> {
     this.recordAll(args, frame);
     // A heredoc or here-string belongs to the command that reads it, in that command's environment.
     const stdinText = stdin.kind === "text" ? stdin.text : "";
     if (stdinText) this.record(stdinText, stdinText, frame);
     const readable = !opaque && DATA.has(program);
+    const argumentText = [...args.slice(1).map((arg) => arg.raw), stdinText].join(" ");
+    if ((opaque || !LITERAL_TEXT.has(program)) && LEGACY_INFISICAL.test(argumentText)) this.findings.add("secret-command");
     if (!frame.remote) {
-      // A program that is not plain data may run a remote command written in its arguments or its script.
-      if (!readable && REMOTE_WORD.test([...args.map((arg) => arg.raw), stdinText].join(" "))) this.findings.add("unanalysed");
+      if (!readable && REMOTE_WORD.test(argumentText)) this.findings.add("unanalysed");
       return;
     }
     if (program === "printenv" || (program === "set" && setPrints(args))) this.findings.add("remote-environment");
@@ -746,7 +792,7 @@ function sedInPlace(args: Arg[]): boolean {
   return inPlace && scripts.length > 0 && scripts.every((script) => script.split(/[;\n]/).every((part) => SED_SCRIPT.test(part)));
 }
 
-/** True when the command names a program that can run commands elsewhere: only then is it parsed. */
+/** True when the command names a program that can run commands elsewhere. */
 export function mentionsRemote(command: string): boolean {
   return REMOTE_WORD.test(command);
 }
