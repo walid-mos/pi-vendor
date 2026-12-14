@@ -379,7 +379,14 @@ class Analyzer {
       case "ssh": return this.ssh(args, frame, stdin);
       case "scp": case "sftp": case "rsync": return this.cliText(args, 1, frame);
       case "docker": case "podman": case "docker-compose": return this.container(args, frame, stdin);
-      case "kubectl": case "oc": case "pct": case "lxc": case "incus": return this.separated(args, frame, stdin);
+      case "pct":
+        // Here `set` is a Proxmox subcommand with numeric operands, not the shell builtin.
+        if (args.length === 5 && args[1].value === "set" && /^[0-9]+$/.test(args[2].value ?? "") &&
+            args[3].value === "--memory" && /^[0-9]+$/.test(args[4].value ?? "")) {
+          return this.recordAll(args, frame);
+        }
+        return this.separated(args, frame, stdin);
+      case "kubectl": case "oc": case "lxc": case "incus": return this.separated(args, frame, stdin);
       case "mosh": return this.unanalysed(args, frame);
       case "hc": return this.hc(args, frame, stdin);
       case "find": return this.find(args, frame);
@@ -531,7 +538,7 @@ class Analyzer {
     await this.script(words.map((arg) => arg.value).join(" "), remote, stdin);
   }
 
-  // A remote tool whose action this analysis does not model (copies, docker run, compose config, pct set...): the text
+  // A remote tool whose action this analysis does not model (copies, docker run, compose config, other pct actions): the text
   // rule the shield applied before, on all of its words.
   cliText(args: Arg[], from: number, frame: Frame): void {
     this.recordAll(args, frame);

@@ -251,6 +251,11 @@ test("runs remote commands whose syntax cannot print a secret", async () => {
   for (const command of commands) assert.equal((await preflight("bash", { command }))?.block, undefined, command);
 });
 
+test("allows pct set to change a container's numeric memory limit over SSH", async () => {
+  const command = "ssh example 'pct set 100 --memory 512'";
+  assert.equal((await preflight("bash", { command }))?.block, undefined, command);
+});
+
 test("still refuses remote commands that can print a secret", async () => {
   const commands = [
     "ssh example 'grep -n \"^API_KEY\" .env.app'",
@@ -261,6 +266,9 @@ test("still refuses remote commands that can print a secret", async () => {
     "ssh example 'grep -c API_KEY .env.app; systemctl restart app'",
     "ssh example 'set -x; deploy'",
     "docker exec app printenv API_KEY",
+    "ssh example 'set'",
+    "ssh example 'pct exec 100 -- printenv'",
+    "ssh example 'pct set 100 --memory 512; printenv'",
     "docker exec app sh -c 'env | sort'",
     "hc run --on vps printenv",
     "sudo -u app ssh example 'export -p'",

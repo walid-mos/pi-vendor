@@ -1,0 +1,55 @@
+diff --git a/packages/pi-secret-shield/src/shell-analysis.ts b/packages/pi-secret-shield/src/shell-analysis.ts
+index 043b5ac..b4ae449 100644
+--- a/packages/pi-secret-shield/src/shell-analysis.ts
++++ b/packages/pi-secret-shield/src/shell-analysis.ts
+@@ -379,7 +379,14 @@ class Analyzer {
+       case "ssh": return this.ssh(args, frame, stdin);
+       case "scp": case "sftp": case "rsync": return this.cliText(args, 1, frame);
+       case "docker": case "podman": case "docker-compose": return this.container(args, frame, stdin);
+-      case "kubectl": case "oc": case "pct": case "lxc": case "incus": return this.separated(args, frame, stdin);
++      case "pct":
++        // Here `set` is a Proxmox subcommand with numeric operands, not the shell builtin.
++        if (args.length === 5 && args[1].value === "set" && /^[0-9]+$/.test(args[2].value ?? "") &&
++            args[3].value === "--memory" && /^[0-9]+$/.test(args[4].value ?? "")) {
++          return this.recordAll(args, frame);
++        }
++        return this.separated(args, frame, stdin);
++      case "kubectl": case "oc": case "lxc": case "incus": return this.separated(args, frame, stdin);
+       case "mosh": return this.unanalysed(args, frame);
+       case "hc": return this.hc(args, frame, stdin);
+       case "find": return this.find(args, frame);
+@@ -531,7 +538,7 @@ class Analyzer {
+     await this.script(words.map((arg) => arg.value).join(" "), remote, stdin);
+   }
+ 
+-  // A remote tool whose action this analysis does not model (copies, docker run, compose config, pct set...): the text
++  // A remote tool whose action this analysis does not model (copies, docker run, compose config, other pct actions): the text
+   // rule the shield applied before, on all of its words.
+   cliText(args: Arg[], from: number, frame: Frame): void {
+     this.recordAll(args, frame);
+diff --git a/packages/pi-secret-shield/tests/scrubber.test.ts b/packages/pi-secret-shield/tests/scrubber.test.ts
+index 768ef8f..53fe315 100644
+--- a/packages/pi-secret-shield/tests/scrubber.test.ts
++++ b/packages/pi-secret-shield/tests/scrubber.test.ts
+@@ -251,6 +251,11 @@ test("runs remote commands whose syntax cannot print a secret", async () => {
+   for (const command of commands) assert.equal((await preflight("bash", { command }))?.block, undefined, command);
+ });
+ 
++test("allows pct set to change a container's numeric memory limit over SSH", async () => {
++  const command = "ssh example 'pct set 100 --memory 512'";
++  assert.equal((await preflight("bash", { command }))?.block, undefined, command);
++});
++
+ test("still refuses remote commands that can print a secret", async () => {
+   const commands = [
+     "ssh example 'grep -n \"^API_KEY\" .env.app'",
+@@ -261,6 +266,9 @@ test("still refuses remote commands that can print a secret", async () => {
+     "ssh example 'grep -c API_KEY .env.app; systemctl restart app'",
+     "ssh example 'set -x; deploy'",
+     "docker exec app printenv API_KEY",
++    "ssh example 'set'",
++    "ssh example 'pct exec 100 -- printenv'",
++    "ssh example 'pct set 100 --memory 512; printenv'",
+     "docker exec app sh -c 'env | sort'",
+     "hc run --on vps printenv",
+     "sudo -u app ssh example 'export -p'",
